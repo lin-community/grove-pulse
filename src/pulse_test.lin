@@ -1,0 +1,770 @@
+//! End-to-end and adversarial tests built on `grove.testing` (dogfooding all 12 modules).
+
+@file:When(BuildTarget.IS_TEST)
+
+import grove.archive
+import grove.cli
+import grove.crypto
+import grove.datetime
+import grove.err
+import grove.html
+import grove.img
+import grove.limits
+import grove.testing as gt
+import std.io
+import std.os
+import std.strings
+// WORKAROUND(lin): see LIN_ISSUES.md #ISSUE-045; keep the required stdtest alias
+// and also import std.testing so @Test discovery recognizes ^stdtest.Test.
+import std.testing
+import std.testing as stdtest
+
+struct PulseTestBox {
+	sb: StringBuilder
+}
+
+struct PulseTestWriter {
+	cell: ^PulseTestBox
+}
+
+def PulseTestWriter: io.Writer {
+	pub fun Write(var self, data: Slice[U8]) -> I64 ! io.IoError {
+		var i: I64 = 0
+		for i < data.Len() {
+			(*self.cell).sb.AppendByte(data[i])
+			i += 1
+		}
+		.Ok(data.Len())
+	}
+}
+
+fun RunCliCapture(argv: List[String]) -> struct(I64, String) {
+	let cell = box PulseTestBox{ sb: StringBuilder.New() }
+	var appOut = PulseTestWriter{ cell: cell }
+	let code = BuildApp().RunArgsWith(argv, var appOut, (m) => {
+		var commandOut = PulseTestWriter{ cell: cell }
+		HandleWithWriter(m, var commandOut)
+	})
+	let output = (*cell).sb.Build()
+	.(code, output)
+}
+
+fun TestCleanup(ws: gt.TempWorkspace) {
+	match ws.Cleanup() {
+		.Ok(_) => .()
+		.Err(_) => .()
+	}
+}
+
+fun TestSetEnv(t: ^stdtest.Test, name: String, value: String) {
+	match os.SetEnv(name, value) {
+		.Ok(_) => .()
+		.Err(e) => t.Fail("SetEnv failed for " + name + ": " + e.ToString())
+	}
+}
+
+fun TestUnsetEnv(t: ^stdtest.Test, name: String) {
+	match os.UnsetEnv(name) {
+		.Ok(_) => .()
+		.Err(e) => t.Fail("UnsetEnv failed for " + name + ": " + e.ToString())
+	}
+}
+
+fun TestRestoreEnv(name: String, prev: ?String) {
+	match prev {
+		.Some(v) => match os.SetEnv(name, v) {
+			.Ok(_) => .()
+			.Err(_) => .()
+		}
+		.None => match os.UnsetEnv(name) {
+			.Ok(_) => .()
+			.Err(_) => .()
+		}
+	}
+}
+
+fun TestDisplayWidth(s: String) -> I64 {
+	var i: I64 = 0
+	var w: I64 = 0
+	for i < s.Len() {
+		let b = s.ByteAt(i)
+		if b < 0x80 as U8 {
+			w += 1
+			i += 1
+		} else if b >= 0xF0 as U8 {
+			w += 2
+			i += 4
+		} else if b >= 0xE0 as U8 {
+			let b1 = s.ByteAt(i + 1) as I64
+			let b2 = s.ByteAt(i + 2) as I64
+			let cp = (b as I64 & 0x0F) << 12 | (b1 & 0x3F) << 6 | b2 & 0x3F
+			let wide = cp >= 0x1100 && cp <= 0x115F || cp >= 0x2E80 && cp <= 0xA4CF && cp != 0x303F || cp >= 0xAC00 && cp <= 0xD7A3 || cp >= 0xF900 && cp <= 0xFAFF || cp >= 0xFE30 && cp <= 0xFE4F || cp >= 0xFF00 && cp <= 0xFF60 || cp >= 0xFFE0 && cp <= 0xFFE6
+			w += if wide { 2 } else { 1 }
+			i += 3
+		} else if b >= 0xC0 as U8 {
+			w += 1
+			i += 2
+		} else {
+			i += 1
+		}
+	}
+	w
+}
+
+fun TestFlipByte(data: List[U8], idx: I64) -> List[U8] {
+	let out: List[U8] = []
+	var i: I64 = 0
+	for i < data.Len() {
+		if i == idx {
+			let b = data[i]
+			let nb: U8 = if b == 255 as U8 { 0 as U8 } else { (b as I64 + 1) as U8 }
+			out.Push(nb)
+		} else {
+			out.Push(data[i])
+		}
+		i += 1
+	}
+	out
+}
+
+fun TestTamperEntry(entries: List[archive.ArchiveEntry], targetPath: String, flipFirst: Bool) -> List[archive.ArchiveEntry] {
+	let out: List[archive.ArchiveEntry] = []
+	for e in entries {
+		if e.path == targetPath {
+			let idx = if flipFirst {
+				0
+			} else if e.data.Len() > 0 {
+				e.data.Len() - 1
+			} else {
+				0
+			}
+			out.Push(archive.ArchiveEntry{
+				path: e.path
+				data: TestFlipByte(e.data, idx)
+				isDir: e.isDir
+				mode: e.mode
+			})
+		} else {
+			out.Push(e)
+		}
+	}
+	out
+}
+
+fun TestUnpackArchive(t: ^stdtest.Test, bytes: List[U8], fmt: archive.ArchiveFormat, label: String) -> List[archive.ArchiveEntry] {
+	match archive.UnpackBytes(bytes, fmt, archive.ExtractOptions.Default()) {
+		.Ok(entries) => entries
+		.Err(e) => {
+			t.Fail(label + ": unpack failed: " + e.ToString())
+			let empty: List[archive.ArchiveEntry] = []
+			empty
+		}
+	}
+}
+
+fun TestAssertCard(t: ^stdtest.Test, metrics: Metrics, results: List[ProbeResult], label: String) {
+	let pngRes = RenderStatusCard(metrics, results)
+	if let .Some(png) = gt.Ok(t, pngRes, label + " render card") {
+		gt.Eq(t, png.Len() > 0, true, label + " png non-empty")
+		gt.Eq(t, png[0], 0x89 as U8, label + " png magic")
+		if let .Some(im) = gt.Ok(t, img.DecodeWith(png, limits.Limits.Default()), label + " decode png") {
+			gt.Eq(t, im.Width(), 960, label + " width")
+			gt.Eq(t, im.Height(), 480, label + " height")
+		}
+	}
+}
+
+@Test
+fun TestDemoEndToEndAll12GroveModules(t: ^stdtest.Test) {
+	let ws = gt.TempWorkspace.New(t)
+	defer {
+		TestCleanup(ws)
+	}
+	let run = RunCliCapture(["demo", "--out", ws.Root(), "--format", "targz"])
+	gt.Eq(t, run.0, 0, "demo exit code")
+	let output = run.1
+	gt.Contains(t, output, "╭─ Grove Pulse 巡检仪表盘", "terminal panel box")
+	gt.Contains(t, output, "│", "panel side border")
+	gt.Contains(t, output, "╰", "panel bottom border")
+	gt.Contains(t, output, "Endpoint", "rounded endpoint table header")
+	gt.Contains(t, output, "bundle verified", "terminal verify line")
+	gt.Contains(t, output, "preflight home=ok", "http one-liner preflight")
+	gt.Eq(t, ws.Exists("status-card.png"), true, "status-card.png written")
+	gt.Eq(t, ws.Exists("report.html"), true, "report.html written")
+	gt.Eq(t, ws.Exists("pulse-bundle.tar.gz"), true, "tar.gz bundle written")
+	gt.Eq(t, ws.Exists("pubkey.hex"), true, "pubkey.hex written")
+
+	let cardBytes = match ws.ReadBytes("status-card.png") {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail("read status-card.png failed: " + e.ToString())
+			return
+		}
+	}
+	if let .Some(im) = gt.Ok(t, img.DecodeWith(cardBytes, limits.Limits.Default()), "decode status card") {
+		gt.Eq(t, im.Width(), 960, "status card width")
+		gt.Eq(t, im.Height(), 480, "status card height")
+	}
+
+	let reportHtml = match ws.ReadText("report.html") {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("read report.html failed: " + e.ToString())
+			return
+		}
+	}
+	gt.StartsWith(t, reportHtml, "<!DOCTYPE html>", "report doctype")
+	gt.Contains(t, reportHtml, "Grove Pulse Report", "report title tag")
+	gt.Contains(t, reportHtml, "links (3)", "html audit links count")
+	gt.Contains(t, reportHtml, "grove-api", "json health service")
+	gt.Contains(t, reportHtml, "0.2.1", "json health version")
+	gt.Contains(t, reportHtml, "&lt;script&gt;alert(1)&lt;/script&gt;", "xss title escaped")
+	gt.NotContains(t, reportHtml, "<script>", "no unescaped script tag")
+
+	let bundleBytes = match ws.ReadBytes("pulse-bundle.tar.gz") {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail("read bundle failed: " + e.ToString())
+			return
+		}
+	}
+	let pubRaw = match ws.ReadText("pubkey.hex") {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("read pubkey.hex failed: " + e.ToString())
+			return
+		}
+	}
+	let pubKey = pubRaw.Trim()
+	gt.Eq(t, pubKey.Len(), 64, "public key hex length")
+	gt.Ne(t, pubKey, "", "public key non-empty")
+
+	if let .Some(entryNames) = gt.Ok(t, archive.ListEntries(bundleBytes, .TarGz), "archive list entries") {
+		gt.Eq(t, entryNames.Len(), 4, "bundle entry count")
+		let joined = String.Join(entryNames, ",")
+		gt.Contains(t, joined, "report.html", "entry report.html")
+		gt.Contains(t, joined, "status-card.png", "entry status-card.png")
+		gt.Contains(t, joined, "manifest.txt", "entry manifest.txt")
+		gt.Contains(t, joined, "manifest.sig", "entry manifest.sig")
+	}
+	if let .Some(ver) = gt.Ok(t, VerifyBundle(bundleBytes, .TarGz, pubKey, archive.ExtractOptions.Default()), "verify tar.gz bundle") {
+		gt.Eq(t, ver.format, "targz", "verified format")
+		gt.Eq(t, ver.entries.Len(), 4, "verified entries")
+		gt.Eq(t, ver.manifest.version, PULSE_VERSION, "manifest version")
+		gt.Eq(t, ver.manifest.targets, 3, "manifest targets")
+		gt.Eq(t, ver.manifest.healthy, 2, "manifest healthy")
+		gt.Eq(t, ver.manifest.failed, 1, "manifest failed")
+		gt.Eq(t, ver.manifest.healthPct, 67, "manifest health pct")
+		gt.StartsWith(t, ver.manifest.generatedAt, "20", "manifest rfc3339 timestamp")
+		gt.Eq(t, ver.reportSha256.Len(), 64, "report sha256 length")
+		gt.Eq(t, ver.cardSha256.Len(), 64, "card sha256 length")
+	}
+}
+
+@Test
+fun TestDemoZipFormatAndTamperDetection(t: ^stdtest.Test) {
+	let ws = gt.TempWorkspace.New(t)
+	defer {
+		TestCleanup(ws)
+	}
+	let run = RunCliCapture(["demo", "--out", ws.Root(), "--format", "zip"])
+	gt.Eq(t, run.0, 0, "zip demo exit code")
+	gt.Eq(t, ws.Exists("pulse-bundle.zip"), true, "zip bundle written")
+	let zipBytes = match ws.ReadBytes("pulse-bundle.zip") {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail("read zip failed: " + e.ToString())
+			return
+		}
+	}
+	let pubRaw = match ws.ReadText("pubkey.hex") {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("read pubkey failed: " + e.ToString())
+			return
+		}
+	}
+	let pubKey = pubRaw.Trim()
+	if let .Some(ver) = gt.Ok(t, VerifyBundle(zipBytes, .Zip, pubKey, archive.ExtractOptions.Default()), "verify original zip") {
+		gt.Eq(t, ver.format, "zip", "zip format name")
+	}
+	let entries = TestUnpackArchive(t, zipBytes, .Zip, "unpack zip")
+	let reportTampered = archive.PackBytes(TestTamperEntry(entries, "report.html", true), .Zip)
+	if let .Some(tamperedBytes) = gt.Ok(t, reportTampered, "pack report tampered zip") {
+		gt.ErrKind(t, VerifyBundle(tamperedBytes, .Zip, pubKey, archive.ExtractOptions.Default()), err.GroveErrorKind.InvalidInput, "1-byte report tamper rejected")
+	}
+	let sigTampered = archive.PackBytes(TestTamperEntry(entries, "manifest.sig", false), .Zip)
+	if let .Some(tamperedSigBytes) = gt.Ok(t, sigTampered, "pack sig tampered zip") {
+		gt.ErrKind(t, VerifyBundle(tamperedSigBytes, .Zip, pubKey, archive.ExtractOptions.Default()), err.GroveErrorKind.InvalidInput, "1-byte manifest.sig tamper rejected")
+	}
+}
+
+@Test
+fun TestHtmlAuditExtractsSeoAndEscapesXssInReport(t: ^stdtest.Test) {
+	let page = "<html><head><title>A &amp; &lt;script&gt;x&lt;/script&gt;</title><meta name=\"description\" content=\"Desc &amp; more\"></head><body><h1>Hello World</h1><a href=\"/one\">One</a><a href=\"/two\">Two</a><a href=\"https://example.invalid/three\">Three</a></body></html>"
+	let doc = match html.ParseWith(page, limits.Limits.Default()) {
+		.Ok(d) => d
+		.Err(e) => {
+			t.Fail("html parse failed: " + e.ToString())
+			return
+		}
+	}
+	gt.Eq(t, doc.Title(), "A & <script>x</script>", "title decoded")
+	let desc = match doc.SelectOne("meta[name=description]") {
+		.Ok(.Some(el)) => el.AttrOr("content", "")
+		.Ok(.None) => {
+			t.Fail("meta description not found")
+			""
+		}
+		.Err(e) => {
+			t.Fail("meta selector failed: " + e.ToString())
+			""
+		}
+	}
+	gt.Eq(t, desc, "Desc & more", "meta description extracted")
+	let headings = match doc.Select("h1") {
+		.Ok(items) => items
+		.Err(e) => {
+			t.Fail("h1 selector failed: " + e.ToString())
+			let empty: List[html.Element] = []
+			empty
+		}
+	}
+	gt.Eq(t, headings.Len(), 1, "one h1 found")
+	gt.Eq(t, headings[0].TrimmedText(), "Hello World", "h1 text extracted")
+	let anchors = match doc.Select("a[href]") {
+		.Ok(items) => items
+		.Err(e) => {
+			t.Fail("anchor selector failed: " + e.ToString())
+			let empty: List[html.Element] = []
+			empty
+		}
+	}
+	gt.Eq(t, anchors.Len(), 3, "three links found")
+	let links: List[String] = []
+	for a in anchors {
+		links.Push(a.AttrOr("href", ""))
+	}
+	gt.Eq(t, String.Join(links, ","), "/one,/two,https://example.invalid/three", "links extracted")
+
+	let results: List[ProbeResult] = [ProbeResult{
+		name: "XSS 站点"
+		url: "https://example.invalid/"
+		kind: .Html
+		healthy: true
+		status: 200
+		latencyMs: 9
+		title: doc.Title()
+		metaDescription: desc
+		h1: headings[0].TrimmedText()
+		linkCount: anchors.Len()
+		links: links
+	}]
+	let metrics = ComputeMetrics(results)
+	let data = ReportData{
+		title: "Escaping Test"
+		version: PULSE_VERSION
+		generatedAt: "2026-12-22T10:30:00+08:00"
+		generatedDisplay: "2026-12-22 10:30:00"
+		timezone: "+08:00"
+		humanized: "just now"
+		fingerprint: crypto.Sha256Text("grove-pulse-xss")
+		metrics: metrics
+		results: results
+		cardPng: PulseUtf8Bytes("png-placeholder")
+	}
+	if let .Some(reportHtml) = gt.Ok(t, RenderReport(data), "render xss report") {
+		gt.Contains(t, reportHtml, "A &amp; &lt;script&gt;x&lt;/script&gt;", "xss title escaped")
+		gt.NotContains(t, reportHtml, "<script>", "no raw script tag")
+		gt.NotContains(t, reportHtml, "A & <script>", "no raw title payload")
+		gt.Contains(t, reportHtml, "Desc &amp; more", "description escaped")
+		gt.Contains(t, reportHtml, "links (3)", "links rendered")
+		gt.Contains(t, reportHtml, "https://example.invalid/three", "link href rendered")
+	}
+}
+
+@Test
+fun TestConfigPrecedenceTomlAndPulseEnvOverrides(t: ^stdtest.Test) {
+	let ws = gt.TempWorkspace.New(t)
+	defer {
+		TestCleanup(ws)
+	}
+	let nTimeout = "PULSE_PROBE__TIMEOUT_MS"
+	let nTargets = "PULSE_PROBE__MAX_TARGETS"
+	let nFormat = "PULSE_OUTPUT__FORMAT"
+	let nTitle = "PULSE_OUTPUT__TITLE"
+	let pTimeout = os.LookupEnv(nTimeout)
+	let pTargets = os.LookupEnv(nTargets)
+	let pFormat = os.LookupEnv(nFormat)
+	let pTitle = os.LookupEnv(nTitle)
+	defer {
+		TestRestoreEnv(nTimeout, pTimeout)
+		TestRestoreEnv(nTargets, pTargets)
+		TestRestoreEnv(nFormat, pFormat)
+		TestRestoreEnv(nTitle, pTitle)
+	}
+	TestUnsetEnv(t, nTimeout)
+	TestUnsetEnv(t, nTargets)
+	TestUnsetEnv(t, nFormat)
+	TestUnsetEnv(t, nTitle)
+
+	let tomlSrc = "[output]\ntitle = \"File Title\"\nformat = \"zip\"\n\n[probe]\ntimeout_ms = 1111\nmax_targets = 4\nmax_body_bytes = 1048576\nmax_redirects = 3\nmax_latency_ms = 4000\n\n[ui]\ncolor = false\n\n[[targets]]\nname = \"Primary 主站\"\nurl = \"https://example.com/\"\nkind = \"html\"\n"
+	let cfgPath = match ws.WriteText("pulse.toml", tomlSrc) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("write pulse.toml failed: " + e.ToString())
+			return
+		}
+	}
+	TestSetEnv(t, nTimeout, "2222")
+	TestSetEnv(t, nTargets, "7")
+	TestSetEnv(t, nFormat, "targz")
+	TestSetEnv(t, nTitle, "Env Title")
+	if let .Some(cfg) = gt.Ok(t, LoadConfig(cfgPath), "load config with env") {
+		gt.Eq(t, cfg.title, "Env Title", "env overrides title")
+		gt.Eq(t, cfg.format, "targz", "env overrides format")
+		gt.Eq(t, cfg.limits.timeoutMs, 2222, "env overrides timeout")
+		gt.Eq(t, cfg.limits.maxTargets, 7, "env overrides max_targets")
+		gt.Eq(t, cfg.color, false, "file keeps color=false")
+		gt.Eq(t, cfg.targets.Len(), 1, "file targets preserved")
+		gt.Eq(t, cfg.targets[0].name, "Primary 主站", "target name parsed")
+		t.Assert(cfg.targets[0].kind == .Html, "target kind html")
+	}
+	let envMap: Map[String, String] = ["PULSE_PROBE__TIMEOUT_MS": "3333", "PULSE_OUTPUT__FORMAT": "zip"]
+	if let .Some(cfg2) = gt.Ok(t, ParseConfigText(tomlSrc, envMap), "parse config with map env") {
+		gt.Eq(t, cfg2.limits.timeoutMs, 3333, "env map overrides timeout")
+		gt.Eq(t, cfg2.format, "zip", "env map overrides format")
+		gt.Eq(t, cfg2.title, "File Title", "file title kept")
+		gt.Eq(t, cfg2.limits.maxTargets, 4, "file max_targets kept")
+	}
+	let emptyEnv: Map[String, String] = [:]
+	gt.ErrKind(t, ParseConfigText("[probe]\ntimeout_ms = 0\n", emptyEnv), err.GroveErrorKind.InvalidConfig, "invalid timeout config")
+	gt.ErrKind(t, ParseConfigText("[output]\nformat = \"rar\"\n", emptyEnv), err.GroveErrorKind.InvalidConfig, "invalid format config")
+	gt.ErrKind(t, ParseConfigText("[[targets]]\nname = \"bad\"\nurl = \"ftp://example.com\"\nkind = \"html\"\n", emptyEnv), err.GroveErrorKind.InvalidConfig, "invalid target url")
+	gt.ErrKind(t, ParseConfigText("[[targets]]\nname = \"bad\"\nurl = \"https://example.com\"\nkind = \"xml\"\n", emptyEnv), err.GroveErrorKind.InvalidConfig, "invalid target kind")
+	gt.ErrKind(t, ParseConfigText("[probe\n", emptyEnv), err.GroveErrorKind.InvalidConfig, "invalid toml syntax")
+	let badEnv: Map[String, String] = ["PULSE_PROBE__TIMEOUT_MS": "oops"]
+	gt.ErrKind(t, ParseConfigText("[probe]\ntimeout_ms = 1000\n", badEnv), err.GroveErrorKind.InvalidConfig, "invalid env int")
+	TestSetEnv(t, nTimeout, "oops")
+	gt.ErrKind(t, LoadConfig(cfgPath), err.GroveErrorKind.InvalidConfig, "invalid process env int")
+}
+
+@Test
+fun TestTerminalDashboardNoColorAndCjkAlignment(t: ^stdtest.Test) {
+	let prev = os.LookupEnv("NO_COLOR")
+	defer {
+		TestRestoreEnv("NO_COLOR", prev)
+	}
+	TestSetEnv(t, "NO_COLOR", "1")
+	gt.Eq(t, cli.ColorEnabled(), false, "NO_COLOR disables color")
+	let results: List[ProbeResult] = [ProbeResult{
+		name: "主站首页"
+		url: "https://example.com/"
+		kind: .Html
+		healthy: true
+		status: 200
+		latencyMs: 12
+		title: "Grove 首页"
+		h1: "欢迎"
+		linkCount: 3
+	}, ProbeResult{
+		name: "Grove API"
+		url: "https://example.com/api/health"
+		kind: .Json
+		healthy: true
+		status: 200
+		latencyMs: 4
+		service: "grove-api"
+		version: "0.2.1"
+	}]
+	let metrics = ComputeMetrics(results)
+	let data = DashboardData{
+		title: "健康巡检"
+		version: PULSE_VERSION
+		generatedAt: "2026-12-22T10:30:00+08:00"
+		generatedDisplay: "2026-12-22 10:30:00"
+		timezone: "+08:00"
+		humanized: "just now"
+		metrics: metrics
+		results: results
+		outDir: "out"
+		cardPath: "out/status-card.png"
+		reportPath: "out/report.html"
+		bundlePath: "out/pulse-bundle.tar.gz"
+		pubKeyHex: "00"
+		fingerprint: "fingerprint"
+		verifyOk: true
+	}
+	let dash = RenderDashboard(data)
+	gt.NotContains(t, dash, "\x1B[", "no ANSI under NO_COLOR")
+	gt.Contains(t, dash, "主站首页", "CJK endpoint visible")
+	gt.Contains(t, dash, "╭─ Grove Pulse 巡检仪表盘", "rounded panel present")
+	gt.Contains(t, dash, "Grove API", "ascii endpoint visible")
+
+	let panel = cli.Panel("健康面板", """
+		中文站点 主站首页
+		Grove API 状态正常
+		第三行 mixed 中文 & ASCII
+		""")
+	let lines = panel.Split("\n")
+	gt.Eq(t, lines.Len(), 5, "panel line count")
+	gt.StartsWith(t, lines[0], "╭", "panel top border")
+	gt.StartsWith(t, lines[1], "│", "panel left border")
+	gt.EndsWith(t, lines[1], "│", "panel right border")
+	var expectedWidth: I64 = -1
+	for line in lines {
+		let w = TestDisplayWidth(line)
+		if expectedWidth < 0 {
+			expectedWidth = w
+		} else {
+			gt.Eq(t, w, expectedWidth, "panel line display width aligned")
+		}
+	}
+	t.Assert(expectedWidth > 0, "panel width positive")
+
+	let sealRun = RunCliCapture(["seal", "no color 测试"])
+	gt.Eq(t, sealRun.0, 0, "seal under NO_COLOR exit")
+	gt.NotContains(t, sealRun.1, "\x1B[", "CLI output has no ANSI under NO_COLOR")
+	gt.Contains(t, sealRun.1, "AEAD Seal", "seal panel title")
+	gt.Contains(t, sealRun.1, "sealed + opened", "seal status text")
+}
+
+@Test
+fun TestCardRender960x480ZeroCopyCanvas(t: ^stdtest.Test) {
+	let none: List[ProbeResult] = []
+	let m0 = ComputeMetrics(none)
+	gt.Eq(t, m0.total, 0, "zero targets total")
+	gt.Eq(t, m0.healthPct, 0, "zero targets health")
+	TestAssertCard(t, m0, none, "zero targets")
+
+	let normal = DefaultCardResults()
+	let m1 = ComputeMetrics(normal)
+	gt.Eq(t, m1.total, 3, "normal total")
+	gt.Eq(t, m1.healthy, 2, "normal healthy")
+	gt.Eq(t, m1.failed, 1, "normal failed")
+	gt.Eq(t, m1.healthPct, 67, "normal health pct")
+	gt.Eq(t, m1.avgLatencyMs, 13, "normal avg latency")
+	TestAssertCard(t, m1, normal, "normal targets")
+
+	let failed: List[ProbeResult] = [ProbeResult{
+		name: "Down A"
+		url: "https://example.invalid/a"
+		kind: .Html
+		healthy: false
+		status: 503
+		latencyMs: 30
+		error: "HTTP 503"
+	}, ProbeResult{
+		name: "Down B"
+		url: "https://example.invalid/b"
+		kind: .Json
+		healthy: false
+		status: 0
+		latencyMs: 0
+		error: "timeout"
+	}, ProbeResult{
+		name: "Down C"
+		url: "https://example.invalid/c"
+		kind: .Html
+		healthy: false
+		status: 500
+		latencyMs: 5
+		error: "HTTP 500"
+	}]
+	let m2 = ComputeMetrics(failed)
+	gt.Eq(t, m2.healthy, 0, "all failed healthy count")
+	gt.Eq(t, m2.failed, 3, "all failed failed count")
+	gt.Eq(t, m2.healthPct, 0, "all failed pct")
+	TestAssertCard(t, m2, failed, "all failed")
+
+	let extreme: List[ProbeResult] = [ProbeResult{
+		name: "Huge"
+		url: "https://example.invalid/huge"
+		kind: .Html
+		healthy: true
+		status: 200
+		latencyMs: PULSE_I64_MAX
+	}, ProbeResult{
+		name: "Zero"
+		url: "https://example.invalid/zero"
+		kind: .Json
+		healthy: false
+		status: 0
+		latencyMs: 0
+		error: "down"
+	}]
+	let m3 = ComputeMetrics(extreme)
+	gt.Eq(t, m3.maxLatencyMs, PULSE_I64_MAX, "extreme max latency preserved")
+	gt.Eq(t, m3.total, 2, "extreme total")
+	TestAssertCard(t, m3, extreme, "extreme latency")
+}
+
+@Test
+fun TestSealSubcommandAeadRoundTripAndVerifyCliExitCodes(t: ^stdtest.Test) {
+	let ws = gt.TempWorkspace.New(t)
+	defer {
+		TestCleanup(ws)
+	}
+	let fixedKey = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+	let sealRun = RunCliCapture(["seal", "top secret 机密"])
+	gt.Eq(t, sealRun.0, 0, "seal exit code")
+	gt.Contains(t, sealRun.1, "XChaCha20-Poly1305", "seal algorithm shown")
+	gt.Contains(t, sealRun.1, "sealed + opened", "seal status shown")
+	gt.Contains(t, sealRun.1, "round_trip", "seal round_trip row")
+	gt.Contains(t, sealRun.1, "ok", "seal round-trip ok")
+
+	let sealFixed = RunCliCapture(["seal", "--key", fixedKey, "round trip payload"])
+	gt.Eq(t, sealFixed.0, 0, "seal fixed key exit code")
+	gt.Contains(t, sealFixed.1, fixedKey, "seal fixed key echoed")
+	gt.Contains(t, sealFixed.1, "round trip payload", "seal plaintext echoed")
+
+	if let .Some(sealed) = gt.Ok(t, SealText("tamper check", fixedKey), "direct seal") {
+		let token = sealed.token
+		let first = token.ByteAt(0)
+		let repl = if first == b'A' { "B" } else { "A" }
+		let tamperedToken = repl + token.Slice(1, token.Len())
+		if let .Some(keyBytes) = gt.Ok(t, PulseHexDecodeStrict(fixedKey, 32), "decode fixed key") {
+			gt.ErrKind(t, crypto.DecryptText(keyBytes, tamperedToken), err.GroveErrorKind.InvalidInput, "tampered AEAD token rejected")
+		}
+	}
+
+	let demoRun = RunCliCapture(["demo", "--out", ws.Root(), "--format", "targz"])
+	gt.Eq(t, demoRun.0, 0, "demo for verify exit code")
+	let pubRaw = match ws.ReadText("pubkey.hex") {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("read pubkey.hex failed: " + e.ToString())
+			return
+		}
+	}
+	let pubKey = pubRaw.Trim()
+	let bundlePath = match ws.Path("pulse-bundle.tar.gz") {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("bundle path failed: " + e.ToString())
+			return
+		}
+	}
+	let verifyRun = RunCliCapture(["verify", bundlePath, "--pubkey", pubKey])
+	gt.Eq(t, verifyRun.0, 0, "verify valid bundle exit 0")
+	gt.Contains(t, verifyRun.1, "Verified", "verify panel verified")
+	gt.Contains(t, verifyRun.1, "Ed25519", "verify signature checked")
+
+	let bundleBytes = match ws.ReadBytes("pulse-bundle.tar.gz") {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail("read bundle failed: " + e.ToString())
+			return
+		}
+	}
+	let entries = TestUnpackArchive(t, bundleBytes, .TarGz, "unpack demo bundle")
+	let tamperedPack = archive.PackBytes(TestTamperEntry(entries, "report.html", true), .TarGz)
+	if let .Some(tamperedBytes) = gt.Ok(t, tamperedPack, "pack tampered tar.gz") {
+		let written = ws.WriteBytes("tampered.tar.gz", tamperedBytes)
+		_ = gt.Ok(t, written, "write tampered bundle")
+		let tamperedPath = match ws.Path("tampered.tar.gz") {
+			.Ok(p) => p
+			.Err(e) => {
+				t.Fail("tampered path failed: " + e.ToString())
+				return
+			}
+		}
+		let badVerify = RunCliCapture(["verify", tamperedPath, "--pubkey", pubKey])
+		gt.Eq(t, badVerify.0, 1, "verify tampered bundle exit 1")
+		gt.Contains(t, badVerify.1, "Failed", "verify tampered panel failed")
+		gt.Contains(t, badVerify.1, "mismatch", "verify tampered mismatch message")
+	}
+	gt.Eq(t, RunCliCapture(["verify"]).0, 2, "verify missing args exit 2")
+	gt.Eq(t, RunCliCapture(["verify", bundlePath]).0, 2, "verify missing pubkey exit 2")
+	gt.Eq(t, RunCliCapture(["seal"]).0, 2, "seal missing text exit 2")
+}
+
+@Test
+fun TestSnapshotReportSummaryStability(t: ^stdtest.Test) {
+	let ws = gt.TempWorkspace.New(t)
+	defer {
+		TestCleanup(ws)
+	}
+	let fixedDt = match datetime.DateTime.ParseRfc3339("2026-12-22T10:30:00+08:00") {
+		.Ok(dt) => dt
+		.Err(e) => {
+			t.Fail("fixedDt timestamp parse failed: " + e.ToString())
+			return
+		}
+	}
+	let reference = fixedDt.AddMinutes(5)
+	let humanized = HumanizeRelative(fixedDt, reference)
+	gt.Eq(t, humanized, "5 minutes ago", "humanize fixedDt timestamp")
+	let results: List[ProbeResult] = [ProbeResult{
+		name: "Alpha & <tag>"
+		url: "https://example.com/a"
+		kind: .Html
+		healthy: true
+		status: 200
+		latencyMs: 12
+		title: "Alpha & <tag>"
+		metaDescription: "desc"
+		h1: "Heading"
+		linkCount: 2
+		links: ["/a", "/b"]
+	}, ProbeResult{
+		name: "Grove API"
+		url: "https://example.com/api"
+		kind: .Json
+		healthy: true
+		status: 200
+		latencyMs: 4
+		service: "grove-api"
+		version: "0.2.1"
+	}, ProbeResult{
+		name: "Degraded"
+		url: "https://example.com/degraded"
+		kind: .Html
+		healthy: false
+		status: 503
+		latencyMs: 23
+		error: "HTTP 503 Service Unavailable"
+	}]
+	let metrics = ComputeMetrics(results)
+	let data = ReportData{
+		title: "Snapshot Title"
+		version: PULSE_VERSION
+		generatedAt: fixedDt.FormatRfc3339()
+		generatedDisplay: fixedDt.Format("%Y-%m-%d %H:%M:%S")
+		timezone: fixedDt.Offset().Format()
+		humanized: humanized
+		fingerprint: crypto.Sha256Text("grove-pulse-snapshot")
+		metrics: metrics
+		results: results
+		cardPng: PulseUtf8Bytes("fixedDt-card-png-placeholder")
+	}
+	let summary1 = RenderReportSummary(data)
+	let summary2 = RenderReportSummary(data)
+	gt.Eq(t, summary1, summary2, "summary deterministic")
+	if let .Some(report1) = gt.Ok(t, RenderReport(data), "render snapshot report 1") {
+		if let .Some(report2) = gt.Ok(t, RenderReport(data), "render snapshot report 2") {
+			gt.Eq(t, report1, report2, "report deterministic")
+			gt.Contains(t, report1, "Alpha &amp; &lt;tag&gt;", "snapshot title escaped")
+		}
+	}
+	gt.Contains(t, summary1, "Grove Pulse Report Summary", "summary header")
+	gt.Contains(t, summary1, "title: Snapshot Title", "summary title")
+	gt.Contains(t, summary1, "generated_at: 2026-12-22T10:30:00+08:00", "summary timestamp")
+	gt.Contains(t, summary1, "humanized: 5 minutes ago", "summary humanized")
+	gt.Contains(t, summary1, "targets: 3", "summary targets")
+	gt.Contains(t, summary1, "health_pct: 67", "summary health pct")
+	gt.Contains(t, summary1, "avg_latency_ms: 13", "summary avg latency")
+	let snapPath = match ws.Path("snapshot/report-summary.txt") {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("snapshot path failed: " + e.ToString())
+			return
+		}
+	}
+	gt.AssertSnapshot(t, snapPath, summary1, true)
+	gt.AssertSnapshot(t, snapPath, summary2, false)
+	match ws.ReadText("snapshot/report-summary.txt") {
+		.Ok(saved) => gt.Eq(t, saved, summary1, "snapshot file contents")
+		.Err(e) => t.Fail("read snapshot failed: " + e.ToString())
+	}
+}

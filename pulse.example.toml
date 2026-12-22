@@ -1,0 +1,39 @@
+# Example configuration for grove-pulse.
+# Everything here is optional; missing files or keys fall back to defaults.
+#
+# Environment overrides use the PULSE_ prefix and uppercase dotted paths joined
+# with "__" (single "_" is accepted as a fallback separator):
+#   PULSE_PROBE__TIMEOUT_MS=1500
+#   PULSE_PROBE__MAX_TARGETS=8
+#   PULSE_OUTPUT__FORMAT=zip
+#   PULSE_OUTPUT__TITLE="My Pulse"
+#   PULSE_UI__COLOR=false
+
+[output]
+title = "Grove Pulse"
+format = "targz" # targz | zip
+
+[probe]
+timeout_ms = 2500
+max_targets = 16
+max_body_bytes = 1048576
+max_redirects = 3
+max_latency_ms = 4000
+
+[ui]
+color = true
+
+[[targets]]
+name = "Grove Home"
+url = "http://127.0.0.1:8080/"
+kind = "html" # html | json
+
+[[targets]]
+name = "Grove API"
+url = "http://127.0.0.1:8080/api/health"
+kind = "json"
+
+[[targets]]
+name = "Degraded Service"
+url = "http://127.0.0.1:8080/degraded"
+kind = "html"

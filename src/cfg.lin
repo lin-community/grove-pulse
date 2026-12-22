@@ -1,0 +1,168 @@
+//! Configuration loading for pulse.toml plus PULSE_* environment overrides.
+//!
+//! Precedence is: built-in defaults < pulse.toml < PULSE_* environment variables.
+//! Invalid syntax or semantic values are normalized to `.InvalidConfig`.
+
+import grove.config
+import grove.err
+import std.strings
+
+fun PulseConfigError(message: String) -> err.GroveError {
+	err.GroveError.New(.InvalidConfig, "pulse.config", message)
+}
+
+fun PulseEnvPaths() -> List[String] {
+	let paths: List[String] = ["output.title", "output.format", "probe.timeout_ms", "probe.max_targets", "probe.max_body_bytes", "probe.max_redirects", "probe.max_latency_ms", "ui.color"]
+	paths
+}
+
+fun EnsureIntIfPresent(cfg: config.Config, path: String) -> Unit ! err.GroveError {
+	if !cfg.Has(path) { return .Ok(.()) }
+	match cfg.Int(path) {
+		.Ok(_) => .Ok(.())
+		.Err(e) => .Err(PulseConfigError("invalid integer at " + path + ": " + e.message))
+	}
+}
+
+fun EnsureBoolIfPresent(cfg: config.Config, path: String) -> Unit ! err.GroveError {
+	if !cfg.Has(path) { return .Ok(.()) }
+	match cfg.Bool(path) {
+		.Ok(_) => .Ok(.())
+		.Err(e) => .Err(PulseConfigError("invalid boolean at " + path + ": " + e.message))
+	}
+}
+
+fun EnsureStrIfPresent(cfg: config.Config, path: String) -> Unit ! err.GroveError {
+	if !cfg.Has(path) { return .Ok(.()) }
+	match cfg.Str(path) {
+		.Ok(_) => .Ok(.())
+		.Err(e) => .Err(PulseConfigError("invalid string at " + path + ": " + e.message))
+	}
+}
+
+fun ParseTargetKind(raw: String) -> ProbeKind ! err.GroveError {
+	let kind = raw.Trim().ToLower()
+	if kind == "html" { return .Ok(.Html) }
+	if kind == "json" { return .Ok(.Json) }
+	.Err(PulseConfigError("target kind must be 'html' or 'json', got '" + raw + "'"))
+}
+
+fun ValidateTargetFields(name: String, url: String) -> Unit ! err.GroveError {
+	if name.Trim().Len() == 0 {
+		return .Err(PulseConfigError("target name must not be empty"))
+	}
+	if name.Len() > 120 || name.Contains("\n") || name.Contains("\r") {
+		return .Err(PulseConfigError("target name must be a single line of at most 120 bytes"))
+	}
+	if url.Len() == 0 || !url.StartsWith("http://") && !url.StartsWith("https://") {
+		return .Err(PulseConfigError("target url must start with http:// or https://: '" + url + "'"))
+	}
+	if url.Contains("\n") || url.Contains("\r") || url.Contains(" ") {
+		return .Err(PulseConfigError("target url must not contain whitespace or newlines"))
+	}
+	.Ok(.())
+}
+
+fun ParseTargets(cfg: config.Config, maxTargets: I64) -> List[Target] ! err.GroveError {
+	var count: I64 = 0
+	if cfg.Has("targets") {
+		match cfg.Get("targets") {
+			.Some(v) => {
+				match v {
+					.Arr(items) => {
+						count = items.Len()
+					}
+					_ => {
+						return .Err(PulseConfigError("targets must be an array of tables ([[targets]])"))
+					}
+				}
+			}
+			.None => .()
+		}
+	}
+	if count > maxTargets {
+		return .Err(PulseConfigError("targets count " + count.ToString() + " exceeds probe.max_targets " + maxTargets.ToString()))
+	}
+	let out: List[Target] = []
+	var i: I64 = 0
+	for i < count {
+		let prefix = "targets." + i.ToString() + "."
+		let name = cfg.StrOr(prefix + "name", "").Trim()
+		let url = cfg.StrOr(prefix + "url", "").Trim()
+		let kindRaw = cfg.StrOr(prefix + "kind", "html")
+		try ValidateTargetFields(name, url)
+		let kind = try ParseTargetKind(kindRaw)
+		out.Push(Target{ name: name; url: url; kind: kind })
+		i += 1
+	}
+	.Ok(out)
+}
+
+fun BuildPulseConfig(cfg: config.Config) -> PulseConfig ! err.GroveError {
+	try EnsureStrIfPresent(cfg, "output.title")
+	try EnsureStrIfPresent(cfg, "output.format")
+	try EnsureIntIfPresent(cfg, "probe.timeout_ms")
+	try EnsureIntIfPresent(cfg, "probe.max_targets")
+	try EnsureIntIfPresent(cfg, "probe.max_body_bytes")
+	try EnsureIntIfPresent(cfg, "probe.max_redirects")
+	try EnsureIntIfPresent(cfg, "probe.max_latency_ms")
+	try EnsureBoolIfPresent(cfg, "ui.color")
+
+	let title = cfg.StrOr("output.title", PULSE_DEFAULT_TITLE).Trim()
+	if title.Len() == 0 {
+		return .Err(PulseConfigError("output.title must not be empty"))
+	}
+	if title.Len() > 160 || title.Contains("\n") || title.Contains("\r") {
+		return .Err(PulseConfigError("output.title must be a single line of at most 160 bytes"))
+	}
+	let format = cfg.StrOr("output.format", "targz").Trim().ToLower()
+	if format != "targz" && format != "zip" {
+		return .Err(PulseConfigError("output.format must be 'targz' or 'zip', got '" + format + "'"))
+	}
+	let limits = LimitsConfig{
+		timeoutMs: cfg.IntOr("probe.timeout_ms", 2500)
+		maxTargets: cfg.IntOr("probe.max_targets", 16)
+		maxBodyBytes: cfg.IntOr("probe.max_body_bytes", 1_048_576)
+		maxRedirects: cfg.IntOr("probe.max_redirects", 3)
+		maxLatencyMs: cfg.IntOr("probe.max_latency_ms", 4_000)
+	}
+	try limits.Validate()
+	let color = cfg.BoolOr("ui.color", true)
+	let targets = try ParseTargets(cfg, limits.maxTargets)
+	.Ok(PulseConfig{
+		title: title
+		format: format
+		color: color
+		limits: limits
+		targets: targets
+	})
+}
+
+/// Parses TOML text and applies explicit PULSE_* environment overrides via WithEnvMap.
+pub fun ParseConfigText(src: String, envMap: Map[String, String]) -> PulseConfig ! err.GroveError {
+	let parsed = match config.Config.Parse(src, .Toml) {
+		.Ok(c) => c
+		.Err(e) => {
+			return .Err(PulseConfigError("invalid TOML: " + e.message))
+		}
+	}
+	BuildPulseConfig(parsed.WithEnvMap("PULSE_", envMap))
+}
+
+/// Loads an optional pulse.toml file, then applies process PULSE_* env overrides via WithEnvKeys.
+pub fun LoadConfig(filePath: String) -> PulseConfig ! err.GroveError {
+	let base = match config.Config.LoadOptional(filePath) {
+		.Ok(c) => c
+		.Err(e) => {
+			return .Err(PulseConfigError("failed to load config '" + filePath + "': " + e.message))
+		}
+	}
+	BuildPulseConfig(base.WithEnvKeys("PULSE_", PulseEnvPaths()))
+}
+
+/// Resolves the archive format name used by CLI flags and config.
+pub fun ParseArchiveFormatName(raw: String) -> String ! err.GroveError {
+	let fmt = raw.Trim().ToLower()
+	if fmt == "targz" || fmt == "zip" { return .Ok(fmt) }
+	.Err(err.GroveError.New(.InvalidInput, "pulse.format", "unsupported archive format '" + raw + "' (use targz or zip)"))
+}

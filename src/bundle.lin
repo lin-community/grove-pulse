@@ -1,0 +1,369 @@
+//! Signed archive bundling and strict verification using `grove.archive` and `grove.crypto`.
+
+import grove.archive
+import grove.crypto
+import grove.err
+import std.strings
+
+fun PulseVerifyError(message: String) -> err.GroveError {
+	err.GroveError.New(.InvalidInput, "pulse.verify", message)
+}
+
+fun PulseManifestError(message: String) -> err.GroveError {
+	err.GroveError.New(.InvalidInput, "pulse.manifest", message)
+}
+
+fun PulseHexDigit(b: U8) -> I64 {
+	if b >= b'0' && b <= b'9' { return (b - b'0') as I64 }
+	if b >= b'a' && b <= b'f' { return (b - b'a') as I64 + 10 }
+	-1
+}
+
+/// Strictly decodes lowercase hex with an exact expected byte length.
+pub fun PulseHexDecodeStrict(hex: String, expectedBytes: I64) -> List[U8] ! err.GroveError {
+	if expectedBytes < 0 {
+		return .Err(err.GroveError.New(.InvalidInput, "pulse.hex", "expected byte length must be >= 0"))
+	}
+	if hex.Len() != expectedBytes * 2 {
+		return .Err(err.GroveError.New(.InvalidInput, "pulse.hex", "expected " + (expectedBytes * 2).ToString() + " lowercase hex chars, got " + hex.Len().ToString()))
+	}
+	let out: List[U8] = []
+	var i: I64 = 0
+	for i < hex.Len() {
+		let hi = PulseHexDigit(hex.ByteAt(i))
+		let lo = PulseHexDigit(hex.ByteAt(i + 1))
+		if hi < 0 || lo < 0 {
+			return .Err(err.GroveError.New(.InvalidInput, "pulse.hex", "invalid or non-lowercase hex character at offset " + i.ToString()))
+		}
+		out.Push((hi * 16 + lo) as U8)
+		i += 2
+	}
+	.Ok(out)
+}
+
+/// Encodes bytes as lowercase hexadecimal.
+pub fun PulseHexEncode(bytes: List[U8]) -> String {
+	let digits = "0123456789abcdef"
+	let sb = StringBuilder.New()
+	for b in bytes {
+		sb.AppendByte(digits.ByteAt(b as I64 >> 4 & 15))
+		sb.AppendByte(digits.ByteAt(b as I64 & 15))
+	}
+	sb.Build()
+}
+
+/// Converts UTF-8 text to its byte list without any FFI.
+pub fun PulseUtf8Bytes(text: String) -> List[U8] {
+	let out: List[U8] = []
+	var i: I64 = 0
+	for i < text.Len() {
+		out.Push(text.ByteAt(i))
+		i += 1
+	}
+	out
+}
+
+/// Converts a byte list back to a String (UTF-8 or ASCII payloads).
+pub fun PulseBytesText(bytes: List[U8]) -> String {
+	String.FromBytes(bytes)
+}
+
+fun PulseFormatName(fmt: archive.ArchiveFormat) -> String ! err.GroveError {
+	match fmt {
+		.TarGz => .Ok("targz")
+		.Zip => .Ok("zip")
+		_ => .Err(err.GroveError.New(.InvalidInput, "pulse.bundle", "bundle format must be TarGz or Zip"))
+	}
+}
+
+fun PulseManifestLine(key: String, value: String) -> String {
+	key + ": " + value + "\n"
+}
+
+fun BuildManifestText(data: ReportData, reportHtml: String, cardPng: List[U8]) -> String {
+	let reportSha = crypto.Sha256Hex(PulseUtf8Bytes(reportHtml))
+	let cardSha = crypto.Sha256Hex(cardPng)
+	let sb = StringBuilder.New()
+	sb.Append("grove-pulse manifest v1\n")
+	sb.Append(PulseManifestLine("version", data.version))
+	sb.Append(PulseManifestLine("generated_at", data.generatedAt))
+	sb.Append(PulseManifestLine("timezone", data.timezone))
+	sb.Append(PulseManifestLine("title", data.title))
+	sb.Append(PulseManifestLine("targets", data.metrics.total.ToString()))
+	sb.Append(PulseManifestLine("healthy", data.metrics.healthy.ToString()))
+	sb.Append(PulseManifestLine("failed", data.metrics.failed.ToString()))
+	sb.Append(PulseManifestLine("health_pct", data.metrics.healthPct.ToString()))
+	sb.Append(PulseManifestLine("avg_latency_ms", data.metrics.avgLatencyMs.ToString()))
+	sb.Append("sha256  report.html  " + reportSha + "\n")
+	sb.Append("sha256  status-card.png  " + cardSha + "\n")
+	sb.Build()
+}
+
+fun ParseManifestInt(raw: String, field: String) -> I64 ! err.GroveError {
+	match I64.Parse(raw) {
+		.Some(v) => {
+			if v < 0 {
+				return .Err(PulseManifestError("manifest field '" + field + "' must be non-negative"))
+			}
+			.Ok(v)
+		}
+		.None => .Err(PulseManifestError("invalid integer for manifest field '" + field + "': " + raw))
+	}
+}
+
+fun IsLowerHex64(s: String) -> Bool {
+	if s.Len() != 64 { return false }
+	var i: I64 = 0
+	for i < s.Len() {
+		if PulseHexDigit(s.ByteAt(i)) < 0 { return false }
+		i += 1
+	}
+	true
+}
+
+/// Parses and validates `manifest.txt` text deterministically.
+pub fun ParseManifest(text: String) -> ManifestData ! err.GroveError {
+	var m = ManifestData{}
+	var seenHeader = false
+	var seenVersion = false
+	var seenGenerated = false
+	var seenTimezone = false
+	var seenTitle = false
+	var seenTargets = false
+	var seenHealthy = false
+	var seenFailed = false
+	var seenPct = false
+	var seenAvg = false
+	var seenReportSha = false
+	var seenCardSha = false
+	let lines = text.Split("\n")
+	for line in lines {
+		if line.Len() == 0 { continue }
+		if line == "grove-pulse manifest v1" {
+			if seenHeader { return .Err(PulseManifestError("duplicate manifest header")) }
+			seenHeader = true
+		} else if line.StartsWith("version: ") {
+			if seenVersion { return .Err(PulseManifestError("duplicate manifest version")) }
+			m.version = line.Slice(9, line.Len())
+			seenVersion = true
+		} else if line.StartsWith("generated_at: ") {
+			if seenGenerated {
+				return .Err(PulseManifestError("duplicate manifest generated_at"))
+			}
+			m.generatedAt = line.Slice(14, line.Len())
+			seenGenerated = true
+		} else if line.StartsWith("timezone: ") {
+			if seenTimezone {
+				return .Err(PulseManifestError("duplicate manifest timezone"))
+			}
+			m.timezone = line.Slice(10, line.Len())
+			seenTimezone = true
+		} else if line.StartsWith("title: ") {
+			if seenTitle { return .Err(PulseManifestError("duplicate manifest title")) }
+			m.title = line.Slice(7, line.Len())
+			seenTitle = true
+		} else if line.StartsWith("targets: ") {
+			if seenTargets { return .Err(PulseManifestError("duplicate manifest targets")) }
+			m.targets = try ParseManifestInt(line.Slice(9, line.Len()), "targets")
+			seenTargets = true
+		} else if line.StartsWith("healthy: ") {
+			if seenHealthy { return .Err(PulseManifestError("duplicate manifest healthy")) }
+			m.healthy = try ParseManifestInt(line.Slice(9, line.Len()), "healthy")
+			seenHealthy = true
+		} else if line.StartsWith("failed: ") {
+			if seenFailed { return .Err(PulseManifestError("duplicate manifest failed")) }
+			m.failed = try ParseManifestInt(line.Slice(8, line.Len()), "failed")
+			seenFailed = true
+		} else if line.StartsWith("health_pct: ") {
+			if seenPct { return .Err(PulseManifestError("duplicate manifest health_pct")) }
+			m.healthPct = try ParseManifestInt(line.Slice(12, line.Len()), "health_pct")
+			seenPct = true
+		} else if line.StartsWith("avg_latency_ms: ") {
+			if seenAvg {
+				return .Err(PulseManifestError("duplicate manifest avg_latency_ms"))
+			}
+			m.avgLatencyMs = try ParseManifestInt(line.Slice(16, line.Len()), "avg_latency_ms")
+			seenAvg = true
+		} else if line.StartsWith("sha256  ") {
+			let rest = line.Slice(8, line.Len())
+			let sep = rest.IndexOf("  ")
+			if sep <= 0 {
+				return .Err(PulseManifestError("malformed sha256 manifest line"))
+			}
+			let name = rest.Slice(0, sep)
+			let hash = rest.Slice(sep + 2, rest.Len())
+			if !IsLowerHex64(hash) {
+				return .Err(PulseManifestError("invalid sha256 digest for '" + name + "'"))
+			}
+			if name == "report.html" {
+				if seenReportSha {
+					return .Err(PulseManifestError("duplicate report.html digest"))
+				}
+				m.reportSha256 = hash
+				seenReportSha = true
+			} else if name == "status-card.png" {
+				if seenCardSha {
+					return .Err(PulseManifestError("duplicate status-card.png digest"))
+				}
+				m.cardSha256 = hash
+				seenCardSha = true
+			} else {
+				return .Err(PulseManifestError("unexpected manifest file digest: " + name))
+			}
+		} else {
+			return .Err(PulseManifestError("unrecognized manifest line: " + line))
+		}
+	}
+	if !seenHeader { return .Err(PulseManifestError("missing manifest header")) }
+	if !seenVersion || m.version.Len() == 0 || !seenGenerated || m.generatedAt.Len() == 0 || !seenTimezone || m.timezone.Len() == 0 || !seenTitle || m.title.Len() == 0 {
+		return .Err(PulseManifestError("manifest is missing required metadata fields"))
+	}
+	if !seenTargets || !seenHealthy || !seenFailed || !seenPct || !seenAvg {
+		return .Err(PulseManifestError("manifest is missing required metric fields"))
+	}
+	if !seenReportSha || !seenCardSha {
+		return .Err(PulseManifestError("manifest is missing required file digests"))
+	}
+	.Ok(m)
+}
+
+/// Builds the deterministic 4-entry archive, SHA-256 manifest, and Ed25519 signature.
+pub fun BuildBundle(format: archive.ArchiveFormat, data: ReportData, reportHtml: String) -> BundleResult ! err.GroveError {
+	let fmtName = try PulseFormatName(format)
+	let reportBytes = PulseUtf8Bytes(reportHtml)
+	let cardBytes = data.cardPng
+	let manifestText = BuildManifestText(data, reportHtml, cardBytes)
+	let manifestBytes = PulseUtf8Bytes(manifestText)
+	let manifestSha = crypto.Sha256Text(manifestText)
+	let signing = try crypto.GenerateSigningKey()
+	let sig = try crypto.Sign(signing.seed, manifestBytes)
+	if sig.Len() != 64 {
+		return .Err(err.GroveError.New(.Internal, "pulse.bundle", "unexpected Ed25519 signature length"))
+	}
+	let sigHex = PulseHexEncode(sig)
+	let pubKeyHex = PulseHexEncode(signing.publicKey)
+	let entries: List[archive.ArchiveEntry] = [archive.ArchiveEntry{ path: "report.html"; data: reportBytes }, archive.ArchiveEntry{ path: "status-card.png"; data: cardBytes }, archive.ArchiveEntry{ path: "manifest.txt"; data: manifestBytes }, archive.ArchiveEntry{ path: "manifest.sig"; data: PulseUtf8Bytes(sigHex) }]
+	let packed = try archive.PackBytes(entries, format)
+	let manifest = try ParseManifest(manifestText)
+	let names: List[String] = ["report.html", "status-card.png", "manifest.txt", "manifest.sig"]
+	.Ok(BundleResult{
+		bytes: packed
+		format: fmtName
+		pubKeyHex: pubKeyHex
+		manifestSha256: manifestSha
+		manifest: manifest
+		entries: names
+	})
+}
+
+fun VerifyDigestMatches(data: List[U8], expectedHex: String) -> Bool {
+	let actualHex = crypto.Sha256Hex(data)
+	let actual = match PulseHexDecodeStrict(actualHex, 32) {
+		.Ok(b) => b
+		.Err(_) => return false
+	}
+	let expected = match PulseHexDecodeStrict(expectedHex, 32) {
+		.Ok(b) => b
+		.Err(_) => return false
+	}
+	if actual.Len() != expected.Len() { return false }
+	crypto.ConstantTimeEqual(actual, expected)
+}
+
+/// Strictly verifies archive layout, required entries, Ed25519 signature, and per-file SHA-256.
+/// Every signature, hash, layout, or tamper failure returns `.InvalidInput`.
+pub fun VerifyBundle(archiveBytes: List[U8], fmt: archive.ArchiveFormat, pubKeyHex: String, opts: archive.ExtractOptions) -> BundleVerification ! err.GroveError {
+	let fmtName = try PulseFormatName(fmt)
+	let unpacked = match archive.UnpackBytes(archiveBytes, fmt, opts) {
+		.Ok(list) => list
+		.Err(e) => {
+			return .Err(PulseVerifyError("archive unpack failed: " + e.ToString()))
+		}
+	}
+	var hasReport = false
+	var hasCard = false
+	var hasManifest = false
+	var hasSig = false
+	var reportBytes: List[U8] = []
+	var cardBytes: List[U8] = []
+	var manifestBytes: List[U8] = []
+	var sigBytes: List[U8] = []
+	let names: List[String] = []
+	for entry in unpacked {
+		if entry.isDir {
+			return .Err(PulseVerifyError("unexpected directory entry: " + entry.path))
+		}
+		names.Push(entry.path)
+		if entry.path == "report.html" {
+			if hasReport { return .Err(PulseVerifyError("duplicate report.html entry")) }
+			hasReport = true
+			reportBytes = entry.data
+		} else if entry.path == "status-card.png" {
+			if hasCard { return .Err(PulseVerifyError("duplicate status-card.png entry")) }
+			hasCard = true
+			cardBytes = entry.data
+		} else if entry.path == "manifest.txt" {
+			if hasManifest { return .Err(PulseVerifyError("duplicate manifest.txt entry")) }
+			hasManifest = true
+			manifestBytes = entry.data
+		} else if entry.path == "manifest.sig" {
+			if hasSig { return .Err(PulseVerifyError("duplicate manifest.sig entry")) }
+			hasSig = true
+			sigBytes = entry.data
+		} else {
+			return .Err(PulseVerifyError("unexpected archive entry: " + entry.path))
+		}
+	}
+	if !hasReport || !hasCard || !hasManifest || !hasSig {
+		return .Err(PulseVerifyError("archive is missing required bundle entries"))
+	}
+	let pubKey = try PulseHexDecodeStrict(pubKeyHex, 32)
+	let sigText = PulseBytesText(sigBytes)
+	let sig = try PulseHexDecodeStrict(sigText, 64)
+	if !crypto.Verify(pubKey, manifestBytes, sig) {
+		return .Err(PulseVerifyError("Ed25519 signature verification failed"))
+	}
+	let manifestText = PulseBytesText(manifestBytes)
+	let manifest = try ParseManifest(manifestText)
+	let actualReportSha = crypto.Sha256Hex(reportBytes)
+	let actualCardSha = crypto.Sha256Hex(cardBytes)
+	if !VerifyDigestMatches(reportBytes, manifest.reportSha256) {
+		return .Err(PulseVerifyError("report.html SHA-256 mismatch"))
+	}
+	if !VerifyDigestMatches(cardBytes, manifest.cardSha256) {
+		return .Err(PulseVerifyError("status-card.png SHA-256 mismatch"))
+	}
+	.Ok(BundleVerification{
+		format: fmtName
+		entries: names
+		pubKeyHex: pubKeyHex
+		manifestSha256: crypto.Sha256Text(manifestText)
+		reportSha256: actualReportSha
+		cardSha256: actualCardSha
+		manifest: manifest
+	})
+}
+
+/// Encrypts, decrypts, and checks a round-trip with XChaCha20-Poly1305.
+/// When `keyHex` is empty a fresh 32-byte key is generated.
+pub fun SealText(text: String, keyHex: String) -> SealResult ! err.GroveError {
+	var key: List[U8] = []
+	let trimmedKey = keyHex.Trim()
+	if trimmedKey.Len() == 0 {
+		key = try crypto.GenerateKey()
+	} else {
+		key = try PulseHexDecodeStrict(trimmedKey, 32)
+	}
+	let token = try crypto.EncryptText(key, text)
+	let plain = try crypto.DecryptText(key, token)
+	let ok = plain == text
+	if !ok {
+		return .Err(err.GroveError.New(.Internal, "pulse.seal", "AEAD round-trip mismatch"))
+	}
+	.Ok(SealResult{
+		keyHex: PulseHexEncode(key)
+		token: token
+		plaintext: plain
+		roundTripOk: ok
+	})
+}

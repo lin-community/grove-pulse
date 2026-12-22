@@ -1,0 +1,187 @@
+//! Responsive dark HTML dashboard report rendered via `grove.tmpl` with auto-escaping.
+
+import grove.err
+import grove.limits
+import grove.tmpl
+import std.encoding
+import std.strings
+
+fun ReportTargetValue(r: ProbeResult) -> tmpl.Value {
+	let m: Map[String, ^tmpl.Value] = [:]
+	m.Set("name", box tmpl.Value.Str(r.name))
+	m.Set("url", box tmpl.Value.Str(r.url))
+	m.Set("kind", box tmpl.Value.Str(r.kind.Name()))
+	m.Set("healthy", box tmpl.Value.Bool(r.healthy))
+	m.Set("state_label", box tmpl.Value.Str(if r.healthy { "Healthy" } else { "Unhealthy" }))
+	m.Set("state_class", box tmpl.Value.Str(if r.healthy { "ok" } else { "bad" }))
+	m.Set("status", box tmpl.Value.Int(r.status))
+	m.Set("latency_ms", box tmpl.Value.Int(r.latencyMs))
+	m.Set("title", box tmpl.Value.Str(r.title))
+	m.Set("meta_description", box tmpl.Value.Str(r.metaDescription))
+	m.Set("h1", box tmpl.Value.Str(r.h1))
+	m.Set("link_count", box tmpl.Value.Int(r.linkCount))
+	m.Set("links_text", box tmpl.Value.Str(String.Join(r.links, ", ")))
+	m.Set("service", box tmpl.Value.Str(r.service))
+	m.Set("version", box tmpl.Value.Str(r.version))
+	m.Set("error", box tmpl.Value.Str(r.error))
+	.Obj(m)
+}
+
+const REPORT_TEMPLATE: String = """
+	<!DOCTYPE html>
+	<html lang="en">
+	<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>{{ report_title }}</title>
+	<style>
+	:root { color-scheme: dark; }
+	* { box-sizing: border-box; }
+	body { margin: 0; background: #0f172a; color: #e2e8f0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif; line-height: 1.55; }
+	main { max-width: 1040px; margin: 0 auto; padding: 28px 20px 48px; }
+	header.hero { background: linear-gradient(135deg, #1e293b, #0f172a); border: 1px solid #334155; border-radius: 18px; padding: 24px 26px; margin-bottom: 22px; }
+	.eyebrow { color: #38bdf8; text-transform: uppercase; letter-spacing: .12em; font-size: 12px; font-weight: 700; margin: 0 0 8px; }
+	h1 { margin: 0 0 8px; font-size: 28px; }
+	.sub { margin: 0; color: #94a3b8; font-size: 14px; }
+	.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; margin: 18px 0 24px; }
+	.card { background: #1e293b; border: 1px solid #334155; border-radius: 14px; padding: 16px 18px; }
+	.card .label { color: #94a3b8; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; }
+	.card .value { font-size: 26px; font-weight: 700; margin-top: 4px; }
+	.card.green { border-top: 3px solid #22c55e; }
+	.card.cyan { border-top: 3px solid #38bdf8; }
+	.card.amber { border-top: 3px solid #f59e0b; }
+	.card.red { border-top: 3px solid #ef4444; }
+	section { background: #111c33; border: 1px solid #334155; border-radius: 16px; padding: 20px; margin-bottom: 22px; }
+	section h2 { margin: 0 0 14px; font-size: 18px; }
+	figure { margin: 0; }
+	figure img { width: 100%; height: auto; border-radius: 14px; border: 1px solid #334155; display: block; }
+	figcaption { color: #94a3b8; font-size: 12px; margin-top: 8px; word-break: break-all; }
+	.table-wrap { overflow-x: auto; }
+	table { width: 100%; border-collapse: collapse; font-size: 13px; }
+	th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #1e293b; vertical-align: top; }
+	th { color: #94a3b8; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
+	.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 8px; vertical-align: middle; }
+	.dot.ok { background: #22c55e; box-shadow: 0 0 8px #22c55e; }
+	.dot.bad { background: #ef4444; box-shadow: 0 0 8px #ef4444; }
+	.url { color: #64748b; font-size: 11px; word-break: break-all; margin-top: 3px; }
+	.badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+	.badge.ok { background: rgba(34, 197, 94, .16); color: #4ade80; }
+	.badge.bad { background: rgba(239, 68, 68, .16); color: #f87171; }
+	.note { color: #94a3b8; font-size: 12px; }
+	code { background: #0f172a; border: 1px solid #334155; border-radius: 6px; padding: 1px 5px; font-size: 12px; }
+	footer { color: #64748b; font-size: 12px; margin-top: 24px; word-break: break-all; }
+	</style>
+	</head>
+	<body>
+	<main data-health-ratio="{{ health_ratio }}">
+	<header class="hero">
+	<p class="eyebrow">Grove Pulse · v{{ version }}</p>
+	<h1>{{ title }}</h1>
+	<p class="sub">Generated {{ generated_display }} · {{ generated_at }} ({{ timezone }}) · {{ humanized }}</p>
+	</header>
+	<div class="grid">
+	<div class="card cyan"><div class="label">Targets</div><div class="value">{{ total }}</div></div>
+	<div class="card green"><div class="label">Healthy</div><div class="value">{{ healthy }}</div></div>
+	<div class="card red"><div class="label">Failed</div><div class="value">{{ failed }}</div></div>
+	<div class="card amber"><div class="label">Health</div><div class="value">{{ health_pct }}%</div></div>
+	<div class="card cyan"><div class="label">Avg latency</div><div class="value">{{ avg_latency_ms }} ms</div></div>
+	</div>
+	<section>
+	<h2>Status Card</h2>
+	<figure>
+	<img src="{{ card_data_url }}" alt="Grove Pulse status card (960x480)">
+	<figcaption>Embedded <code>status-card.png</code> · SHA-256 fingerprint <code>{{ fingerprint }}</code></figcaption>
+	</figure>
+	</section>
+	<section>
+	<h2>Endpoint Audit</h2>
+	<div class="table-wrap">
+	<table>
+	<thead>
+	<tr><th>Endpoint</th><th>Status</th><th>Latency</th><th>Health</th><th>SEO &amp; links</th></tr>
+	</thead>
+	<tbody>
+	{% for t in targets %}
+	<tr>
+	<td><span class="dot {{ t.state_class }}"></span>{{ t.name }}<div class="url">{{ t.url }}</div></td>
+	<td>{{ t.status }}</td>
+	<td>{{ t.latency_ms }} ms</td>
+	<td><span class="badge {{ t.state_class }}">{{ t.state_label }}</span>{% if !t.healthy %}<div class="url">{{ t.error }}</div>{% endif %}</td>
+	<td>
+	{% if t.kind == "json" %}service <code>{{ t.service }}</code> · version <code>{{ t.version }}</code>
+	{% else %}title <strong>{{ t.title }}</strong><div class="url">meta: {{ t.meta_description }}</div><div class="url">h1: {{ t.h1 }}</div><div class="url">links ({{ t.link_count }}): {{ t.links_text }}</div>
+	{% endif %}
+	</td>
+	</tr>
+	{% else %}
+	<tr><td colspan="5" class="note">No targets were probed.</td></tr>
+	{% endfor %}
+	</tbody>
+	</table>
+	</div>
+	</section>
+	<section>
+	<h2>Summary</h2>
+	<p class="note">This report is fully self-contained: inline dark CSS, embedded PNG data URL, and no external CDN dependencies. Open it offline directly in a browser.</p>
+	</section>
+	<footer>Grove Pulse v{{ version }} · fingerprint <code>{{ fingerprint }}</code></footer>
+	</main>
+	</body>
+	</html>
+	"""
+
+/// Renders the complete offline HTML report using immutable `tmpl.Context` builders.
+pub fun RenderReport(data: ReportData) -> String ! err.GroveError {
+	let lim = limits.Limits.Default()
+	let compiled = try tmpl.Template.CompileWith(REPORT_TEMPLATE, lim)
+	let items: List[tmpl.Value] = []
+	for r in data.results {
+		items.Push(ReportTargetValue(r))
+	}
+	let ratio = data.metrics.healthPct as F64 / 100.0
+	let b64 = encoding.Base64Encode(String.FromBytes(data.cardPng))
+	var ctx = tmpl.Context.New()
+	ctx = ctx.WithStr("report_title", "Grove Pulse Report · " + data.title)
+	ctx = ctx.WithStr("title", data.title)
+	ctx = ctx.WithStr("version", data.version)
+	ctx = ctx.WithStr("generated_at", data.generatedAt)
+	ctx = ctx.WithStr("generated_display", data.generatedDisplay)
+	ctx = ctx.WithStr("timezone", data.timezone)
+	ctx = ctx.WithStr("humanized", data.humanized)
+	ctx = ctx.WithStr("fingerprint", data.fingerprint)
+	ctx = ctx.WithStr("card_data_url", "data:image/png;base64," + b64)
+	ctx = ctx.WithInt("total", data.metrics.total)
+	ctx = ctx.WithInt("healthy", data.metrics.healthy)
+	ctx = ctx.WithInt("failed", data.metrics.failed)
+	ctx = ctx.WithInt("health_pct", data.metrics.healthPct)
+	ctx = ctx.WithInt("avg_latency_ms", data.metrics.avgLatencyMs)
+	ctx = ctx.WithInt("max_latency_ms", data.metrics.maxLatencyMs)
+	ctx = ctx.WithFloat("health_ratio", ratio)
+	ctx = ctx.WithBool("has_targets", data.metrics.total > 0)
+	ctx = ctx.WithBool("all_healthy", data.metrics.total > 0 && data.metrics.failed == 0)
+	ctx = ctx.WithList("targets", items)
+	compiled.Render(ctx)
+}
+
+/// Deterministic plain-text summary used by snapshot tests and CLI receipts.
+pub fun RenderReportSummary(data: ReportData) -> String {
+	let sb = StringBuilder.New()
+	sb.Append("Grove Pulse Report Summary\n")
+	sb.Append("version: " + data.version + "\n")
+	sb.Append("title: " + data.title + "\n")
+	sb.Append("generated_at: " + data.generatedAt + "\n")
+	sb.Append("generated_display: " + data.generatedDisplay + "\n")
+	sb.Append("timezone: " + data.timezone + "\n")
+	sb.Append("humanized: " + data.humanized + "\n")
+	sb.Append("fingerprint: " + data.fingerprint + "\n")
+	sb.Append("targets: " + data.metrics.total.ToString() + "\n")
+	sb.Append("healthy: " + data.metrics.healthy.ToString() + "\n")
+	sb.Append("failed: " + data.metrics.failed.ToString() + "\n")
+	sb.Append("health_pct: " + data.metrics.healthPct.ToString() + "\n")
+	sb.Append("avg_latency_ms: " + data.metrics.avgLatencyMs.ToString() + "\n")
+	sb.Append("max_latency_ms: " + data.metrics.maxLatencyMs.ToString() + "\n")
+	for r in data.results {
+		sb.Append("target: " + r.name + " | " + r.url + " | kind=" + r.kind.Name() + " | healthy=" + (if r.healthy { "true" } else { "false" }) + " | status=" + r.status.ToString() + " | latency_ms=" + r.latencyMs.ToString() + "\n")
+	}
+	sb.Build()
+}

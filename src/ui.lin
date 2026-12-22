@@ -1,0 +1,114 @@
+//! Terminal dashboard, verification, and seal panels built with `grove.cli`.
+
+import grove.cli
+import std.strings
+
+/// Everything the terminal dashboard needs to render a scan receipt.
+pub struct DashboardData {
+	pub title: String
+	pub version: String
+	pub generatedAt: String
+	pub generatedDisplay: String
+	pub timezone: String
+	pub humanized: String
+	pub metrics: Metrics
+	pub results: List[ProbeResult]
+	pub outDir: String
+	pub cardPath: String
+	pub reportPath: String
+	pub bundlePath: String
+	pub pubKeyHex: String
+	pub fingerprint: String
+	pub verifyOk: Bool
+	pub mockBaseUrl: String = ""
+	pub preflight: String = ""
+}
+
+fun UiCellText(raw: String) -> String {
+	raw.Replace("\r", " ").Replace("\n", " ")
+}
+
+fun UiHealthBar(pct: I64) -> String {
+	var clamped = pct
+	if clamped < 0 {
+		clamped = 0
+	}
+	if clamped > 100 {
+		clamped = 100
+	}
+	var bar = cli.NewBar(100, "Health")
+	bar.SetWidth(24)
+	bar.Set(clamped)
+	bar.RenderBar()
+}
+
+/// Renders the full terminal dashboard with rounded panels, semantic statuses,
+/// aligned key/value rows, a rounded endpoint table, and a progress bar.
+pub fun RenderDashboard(d: DashboardData) -> String {
+	let healthyNow = d.metrics.failed == 0 && d.metrics.total > 0
+	let statusLine = if healthyNow { cli.Success("All " + d.metrics.total.ToString() + " endpoints healthy") } else { cli.Warn(d.metrics.failed.ToString() + " of " + d.metrics.total.ToString() + " endpoints unhealthy") }
+	let summaryPairs: List[cli.KeyVal] = [cli.KeyVal{ key: "title"; value: cli.Bold(d.title) }, cli.KeyVal{ key: "version"; value: d.version }, cli.KeyVal{ key: "status"; value: statusLine }, cli.KeyVal{ key: "generated"; value: d.generatedDisplay + " · " + d.timezone }, cli.KeyVal{ key: "rfc3339"; value: d.generatedAt }, cli.KeyVal{ key: "relative"; value: d.humanized }, cli.KeyVal{
+		key: "targets"
+		value: d.metrics.total.ToString() + " total · " + d.metrics.healthy.ToString() + " healthy · " + d.metrics.failed.ToString() + " failed"
+	}, cli.KeyVal{
+		key: "health"
+		value: d.metrics.healthPct.ToString() + "%  " + UiHealthBar(d.metrics.healthPct)
+	}, cli.KeyVal{
+		key: "avg_latency"
+		value: cli.Info(d.metrics.avgLatencyMs.ToString() + " ms") + "  (max " + d.metrics.maxLatencyMs.ToString() + " ms)"
+	}, cli.KeyVal{ key: "fingerprint"; value: cli.Muted(d.fingerprint) }]
+	var top = cli.KeyValue(summaryPairs)
+	let rows: List[List[String]] = []
+	for r in d.results {
+		let state = if r.healthy { cli.Success("● Healthy") } else { cli.Error("● Unhealthy") }
+		let detail = if r.kind == .Json && r.healthy {
+			"service=" + r.service + " version=" + r.version
+		} else if r.healthy {
+			r.title + " · h1=" + r.h1 + " · links=" + r.linkCount.ToString()
+		} else {
+			r.error
+		}
+		let row: List[String] = [UiCellText(r.name), state, r.status.ToString(), r.latencyMs.ToString() + " ms", UiCellText(detail)]
+		rows.Push(row)
+	}
+	let table = cli.RenderTable(["Endpoint", "Health", "HTTP", "Latency", "Audit / Error"], rows)
+	let artifacts: List[cli.KeyVal] = [cli.KeyVal{ key: "out_dir"; value: d.outDir }, cli.KeyVal{ key: "card"; value: d.cardPath }, cli.KeyVal{ key: "report"; value: d.reportPath }, cli.KeyVal{ key: "bundle"; value: d.bundlePath }, cli.KeyVal{ key: "pubkey"; value: cli.Muted(d.pubKeyHex) }]
+	let verifyLine = if d.verifyOk { cli.Success("bundle verified: entries + SHA-256 + Ed25519 signature valid") } else { cli.Error("bundle verification failed") }
+	var body = top + "\n\n"
+	body = body + cli.Divider("Endpoints", 72) + "\n"
+	body = body + table + "\n\n"
+	body = body + verifyLine
+	if d.mockBaseUrl.Len() > 0 {
+		body = body + "\n" + cli.Info("loopback mock " + d.mockBaseUrl + (if d.preflight.Len() > 0 { " · " + d.preflight } else { "" }))
+	}
+	body = body + "\n\n" + cli.Muted("Artifacts") + "\n" + cli.KeyValue(artifacts)
+	let panel = cli.PanelWith("Grove Pulse 巡检仪表盘", body, cli.PanelOptions{ width: 136; padding: 1; color: true })
+	panel + "\n" + cli.Success("Grove Pulse completed: " + d.metrics.healthy.ToString() + "/" + d.metrics.total.ToString() + " healthy · " + d.metrics.healthPct.ToString() + "%")
+}
+
+/// Renders the `verify` subcommand success panel.
+pub fun RenderVerifyPanel(v: BundleVerification) -> String {
+	let pairs: List[cli.KeyVal] = [cli.KeyVal{ key: "status"; value: cli.Success("Verified") }, cli.KeyVal{ key: "format"; value: v.format }, cli.KeyVal{ key: "entries"; value: String.Join(v.entries, ", ") }, cli.KeyVal{ key: "title"; value: v.manifest.title }, cli.KeyVal{
+		key: "generated_at"
+		value: v.manifest.generatedAt + " (" + v.manifest.timezone + ")"
+	}, cli.KeyVal{
+		key: "targets"
+		value: v.manifest.targets.ToString() + " total · " + v.manifest.healthy.ToString() + " healthy · " + v.manifest.failed.ToString() + " failed · " + v.manifest.healthPct.ToString() + "%"
+	}, cli.KeyVal{ key: "pubkey"; value: v.pubKeyHex }, cli.KeyVal{ key: "manifest_sha256"; value: v.manifestSha256 }, cli.KeyVal{ key: "report_sha256"; value: v.reportSha256 }, cli.KeyVal{ key: "card_sha256"; value: v.cardSha256 }]
+	cli.Panel("Bundle Verification", cli.KeyValue(pairs)) + "\n" + cli.Success("archive layout, per-file SHA-256, and Ed25519 signature verified")
+}
+
+/// Renders the `verify` subcommand failure panel (caller returns exit code 1).
+pub fun RenderVerifyFailure(message: String) -> String {
+	let pairs: List[cli.KeyVal] = [cli.KeyVal{ key: "status"; value: cli.Error("Failed") }, cli.KeyVal{ key: "error"; value: message }]
+	cli.Panel("Bundle Verification", cli.KeyValue(pairs)) + "\n" + cli.Error("verification failed")
+}
+
+/// Renders the `seal` AEAD round-trip summary.
+pub fun RenderSealPanel(s: SealResult) -> String {
+	let pairs: List[cli.KeyVal] = [cli.KeyVal{ key: "status"; value: cli.Success("sealed + opened") }, cli.KeyVal{ key: "algorithm"; value: "XChaCha20-Poly1305" }, cli.KeyVal{ key: "key_hex"; value: s.keyHex }, cli.KeyVal{ key: "token"; value: s.token }, cli.KeyVal{ key: "plaintext"; value: s.plaintext }, cli.KeyVal{
+		key: "round_trip"
+		value: if s.roundTripOk { cli.Success("ok") } else { cli.Error("failed") }
+	}]
+	cli.PanelWith("AEAD Seal", cli.KeyValue(pairs), cli.PanelOptions{ width: 140; padding: 1; color: true })
+}

@@ -1,0 +1,5 @@
+.lin/
+out/
+*.png
+*.tar.gz
+*.zip

@@ -1,0 +1,334 @@
+//! Probing, HTML/JSON auditing, datetime helpers, and the built-in loopback mock server.
+
+import grove.datetime
+import grove.err
+import grove.html
+import grove.http
+import grove.limits
+import std.json
+import std.net
+import std.strings
+import std.time
+
+/// Parses an explicit fixed timezone offset such as `+08:00` or `Z`.
+pub fun ResolveOffset(tz: String) -> datetime.Offset ! err.GroveError {
+	match datetime.Offset.Parse(tz.Trim()) {
+		.Ok(off) => .Ok(off)
+		.Err(e) => .Err(err.GroveError.New(.InvalidInput, "pulse.tz", "invalid timezone offset '" + tz + "': " + e.message))
+	}
+}
+
+/// Returns the current instant in the display offset (used for RFC 3339 output).
+pub fun NowInOffset(offset: datetime.Offset) -> datetime.DateTime {
+	datetime.DateTime.NowUtc().WithOffset(offset)
+}
+
+/// Formats an RFC 3339 timestamp in its display offset.
+pub fun FormatRfc3339Stamp(dt: datetime.DateTime) -> String {
+	dt.FormatRfc3339()
+}
+
+/// Formats a human-friendly local timestamp (`YYYY-MM-DD HH:MM:SS`).
+pub fun FormatDisplayStamp(dt: datetime.DateTime) -> String {
+	dt.Format("%Y-%m-%d %H:%M:%S")
+}
+
+/// Formats an offset using `%Z` (e.g. `UTC+08:00`).
+pub fun FormatOffsetZone(offset: datetime.Offset) -> String {
+	datetime.DateTime.FromUnixSeconds(0).WithOffset(offset).Format("%Z")
+}
+
+/// Humanizes `dt` relative to `reference` (e.g. `"just now"`, `"5 minutes ago"`).
+pub fun HumanizeRelative(dt: datetime.DateTime, reference: datetime.DateTime) -> String {
+	dt.Humanize(reference)
+}
+
+/// Computes an elapsed duration in milliseconds with `datetime.Span.Between`.
+pub fun SpanMillisBetween(start: datetime.DateTime, end: datetime.DateTime) -> I64 {
+	datetime.Span.Between(start, end).AsMillis()
+}
+
+fun BuildHttpClient(cfg: LimitsConfig) -> http.Client ! err.GroveError {
+	var opts = http.ClientOptions.Default()
+	opts.userAgent = "grove-pulse/0.1.0"
+	opts.connectTimeoutMs = cfg.timeoutMs
+	opts.ioTimeoutMs = cfg.timeoutMs
+	opts.maxResponseBytes = cfg.maxBodyBytes
+	opts.maxRedirects = cfg.maxRedirects
+	http.Client.New(opts)
+}
+
+/// One-line GET helper over `grove.http.GetText`.
+pub fun GetTextDefault(url: String) -> String ! err.GroveError {
+	http.GetText(url)
+}
+
+/// One-line JSON GET helper over `grove.http.GetJson`.
+pub fun GetJsonDefault(url: String) -> json.JsonValue ! err.GroveError {
+	http.GetJson(url)
+}
+
+fun JsonFieldString(j: json.JsonValue, key: String) -> String {
+	match *j.Get(key) {
+		.Str(s) => s
+		.Int(n) => n.ToString()
+		.Bool(b) => if b { "true" } else { "false" }
+		_ => ""
+	}
+}
+
+fun JsonFieldBool(j: json.JsonValue, key: String) -> Bool {
+	match *j.Get(key) {
+		.Bool(b) => b
+		.Int(n) => n != 0
+		_ => false
+	}
+}
+
+fun ProbeLatency(start: datetime.DateTime) -> I64 {
+	let ms = SpanMillisBetween(start, datetime.DateTime.NowUtc())
+	if ms < 1 {
+		1
+	} else {
+		ms
+	}
+}
+
+fun ProbeHtmlResult(target: Target, resp: http.Response, latencyMs: I64, lim: limits.Limits) -> ProbeResult {
+	var result = ProbeResult{
+		name: target.name
+		url: target.url
+		kind: target.kind
+		healthy: false
+		status: resp.status
+		latencyMs: latencyMs
+	}
+	match html.ParseWith(resp.Text(), lim) {
+		.Ok(doc) => {
+			result.title = doc.Title()
+			match doc.SelectOne("meta[name=description]") {
+				.Ok(.Some(el)) => {
+					result.metaDescription = el.AttrOr("content", "")
+				}
+				.Ok(.None) => .()
+				.Err(e) => {
+					result.error = "meta selector failed: " + e.ToString()
+				}
+			}
+			match doc.Select("h1") {
+				.Ok(headings) => {
+					if headings.Len() > 0 {
+						result.h1 = headings[0].TrimmedText()
+					}
+				}
+				.Err(e) => {
+					result.error = "h1 selector failed: " + e.ToString()
+				}
+			}
+			match doc.Select("a[href]") {
+				.Ok(anchors) => {
+					result.linkCount = anchors.Len()
+					var k: I64 = 0
+					for k < anchors.Len() {
+						if k >= 12 { break }
+						result.links.Push(anchors[k].AttrOr("href", ""))
+						k += 1
+					}
+				}
+				.Err(e) => {
+					result.error = "link selector failed: " + e.ToString()
+				}
+			}
+			result.healthy = result.error.Len() == 0
+		}
+		.Err(e) => {
+			result.error = "HTML parse failed: " + e.ToString()
+		}
+	}
+	result
+}
+
+fun ProbeJsonResult(target: Target, resp: http.Response, latencyMs: I64) -> ProbeResult {
+	var result = ProbeResult{
+		name: target.name
+		url: target.url
+		kind: target.kind
+		healthy: false
+		status: resp.status
+		latencyMs: latencyMs
+	}
+	let j = *json.JsonValue.Parse(resp.Text())
+	let service = JsonFieldString(j, "service")
+	let version = JsonFieldString(j, "version")
+	let okFlag = JsonFieldBool(j, "ok")
+	result.service = service
+	result.version = version
+	if service.Len() == 0 {
+		result.error = "health JSON missing 'service'"
+	} else if !okFlag {
+		result.error = "health JSON reported ok=false"
+	} else {
+		result.healthy = true
+	}
+	result
+}
+
+fun ProbeOne(client: http.Client, target: Target, cfg: LimitsConfig) -> ProbeResult {
+	let start = datetime.DateTime.NowUtc()
+	let req = client.Request("GET", target.url).Header("User-Agent", "grove-pulse/0.1.0").Header("Accept", "*/*").TimeoutMs(cfg.timeoutMs)
+	let respRes = req.Send()
+	let latency = ProbeLatency(start)
+	match respRes {
+		.Ok(resp) => {
+			if !resp.Ok() {
+				let mutStatus = if resp.statusText.Len() > 0 { resp.status.ToString() + " " + resp.statusText } else { resp.status.ToString() }
+				return ProbeResult{
+					name: target.name
+					url: target.url
+					kind: target.kind
+					healthy: false
+					status: resp.status
+					latencyMs: latency
+					error: "HTTP " + mutStatus
+				}
+			}
+			match target.kind {
+				.Html => ProbeHtmlResult(target, resp, latency, cfg.ToGroveLimits())
+				.Json => ProbeJsonResult(target, resp, latency)
+			}
+		}
+		.Err(e) => {
+			ProbeResult{
+				name: target.name
+				url: target.url
+				kind: target.kind
+				healthy: false
+				status: 0
+				latencyMs: latency
+				error: e.ToString()
+			}
+		}
+	}
+}
+
+/// Probes every target sequentially with a configured `grove.http` client.
+pub fun ProbeTargets(targets: List[Target], cfg: LimitsConfig) -> List[ProbeResult] ! err.GroveError {
+	let client = try BuildHttpClient(cfg)
+	let out: List[ProbeResult] = []
+	for target in targets {
+		out.Push(ProbeOne(client, target, cfg))
+	}
+	.Ok(out)
+}
+
+/// Default demo targets pointing at a loopback mock server base URL.
+pub fun DemoTargets(baseUrl: String) -> List[Target] {
+	let targets: List[Target] = [Target{ name: "Grove 首页"; url: baseUrl + "/"; kind: .Html }, Target{ name: "Grove API"; url: baseUrl + "/api/health"; kind: .Json }, Target{ name: "Degraded Service"; url: baseUrl + "/degraded"; kind: .Html }]
+	targets
+}
+
+/// A running loopback mock server plus its completion task.
+pub struct MockServer {
+	pub port: I64
+	pub baseUrl: String
+	pub expected: I64
+	pub task: Task[I64]
+}
+
+const MOCK_HOME_HTML: String = "<!DOCTYPE html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>Grove Pulse &lt;script&gt;alert(1)&lt;/script&gt;</title><meta name=\"description\" content=\"Grove Pulse 健康巡检模拟首页 / bilingual mock home\"><script>alert(1)</script></head><body><h1>Grove Pulse 健康巡检</h1><p>Pure-Lin mock landing page with English &amp; 中文 labels.</p><a href=\"/docs\">文档 Docs</a><a href=\"/api/health\">健康接口 Health API</a><a href=\"https://example.invalid/status\">状态页 Status</a></body></html>\n"
+
+const MOCK_HEALTH_JSON: String = "{\"service\":\"grove-api\",\"ok\":true,\"version\":\"0.2.1\"}"
+
+const MOCK_DEGRADED_BODY: String = "service degraded: upstream dependency unavailable\n"
+
+fun MockResponse(status: I64, reason: String, contentType: String, body: String) -> String {
+	"HTTP/1.1 " + status.ToString() + " " + reason + "\r\nContent-Type: " + contentType + "\r\nContent-Length: " + body.Len().ToString() + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n" + body
+}
+
+fun MockHandleConnection(stream: net.TcpStream) {
+	var conn = stream
+	defer {
+		conn.Close()
+	}
+	conn.SetReadTimeoutMs(4000)
+	conn.SetWriteTimeoutMs(4000)
+	var raw = ""
+	for raw.Len() < 16384 && !raw.Contains("\r\n\r\n") {
+		match conn.Recv(4096) {
+			.Ok(part) => {
+				if part.Len() == 0 { break }
+				raw += part
+			}
+			.Err(_) => {
+				return
+			}
+		}
+	}
+	if raw.Len() == 0 { return }
+	let lines = raw.Split("\r\n")
+	if lines.Len() == 0 { return }
+	let parts = lines[0].Split(" ")
+	if parts.Len() < 2 { return }
+	var path = parts[1]
+	let q = path.IndexOf("?")
+	if q >= 0 {
+		path = path.Slice(0, q)
+	}
+	var wire = ""
+	if path == "/" {
+		time.SleepMillis(12)
+		wire = MockResponse(200, "OK", "text/html; charset=utf-8", MOCK_HOME_HTML)
+	} else if path == "/api/health" {
+		time.SleepMillis(4)
+		wire = MockResponse(200, "OK", "application/json; charset=utf-8", MOCK_HEALTH_JSON)
+	} else if path == "/degraded" {
+		time.SleepMillis(20)
+		wire = MockResponse(503, "Service Unavailable", "text/plain; charset=utf-8", MOCK_DEGRADED_BODY)
+	} else {
+		wire = MockResponse(404, "Not Found", "text/plain; charset=utf-8", "not found\n")
+	}
+	match conn.SendAll(wire) {
+		.Ok(_) => .()
+		.Err(_) => .()
+	}
+}
+
+fun MockServeLoop(listener: net.TcpListener, expected: I64) -> I64 {
+	var l = listener
+	defer {
+		l.Close()
+	}
+	var served: I64 = 0
+	for served < expected {
+		match l.Accept() {
+			.Ok(conn) => {
+				MockHandleConnection(conn)
+				served += 1
+			}
+			.Err(_) => {
+				break
+			}
+		}
+	}
+	served
+}
+
+/// Starts the built-in loopback mock HTTP server on an ephemeral `127.0.0.1:0` port.
+/// The returned task serves exactly `expectedRequests` connections and then closes
+/// the listener cleanly; callers join it before writing artifacts.
+pub fun StartMockServer(expectedRequests: I64) -> MockServer ! err.GroveError {
+	let listener = match net.TcpListener.Listen("127.0.0.1", 0) {
+		.Ok(l) => l
+		.Err(msg) => {
+			return .Err(err.GroveError.New(.Network, "pulse.mock.listen", "mock server listen failed: " + msg))
+		}
+	}
+	let port = listener.Port()
+	let task = spawn { MockServeLoop(listener, expectedRequests) }
+	.Ok(MockServer{
+		port: port
+		baseUrl: "http://127.0.0.1:" + port.ToString()
+		expected: expectedRequests
+		task: task
+	})
+}

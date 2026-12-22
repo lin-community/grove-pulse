@@ -1,0 +1,262 @@
+//! Shared data model for grove-pulse: targets, probe results, metrics, report and
+//! bundle/verification records, plus validated probe limits.
+
+import grove.err
+import grove.limits
+
+/// CLI/package version reported in manifests and reports.
+pub const PULSE_VERSION: String = "0.1.0"
+
+/// Largest signed 64-bit integer (used for overflow-safe latency math).
+pub const PULSE_I64_MAX: I64 = 9_223_372_036_854_775_807
+
+/// Built-in demo config defaults are intentionally conservative.
+pub const PULSE_DEFAULT_TITLE: String = "Grove Pulse"
+
+/// Probe behavior for a target URL.
+pub enum ProbeKind {
+	Html
+	Json
+}
+
+/// One configured or demo endpoint to probe.
+pub struct Target {
+	pub name: String
+	pub url: String
+	pub kind: ProbeKind = .Html
+}
+
+/// Outcome of probing one endpoint, including extracted SEO/health fields.
+pub struct ProbeResult {
+	pub name: String
+	pub url: String
+	pub kind: ProbeKind = .Html
+	pub healthy: Bool = false
+	pub status: I64 = 0
+	pub latencyMs: I64 = 0
+	pub title: String = ""
+	pub metaDescription: String = ""
+	pub h1: String = ""
+	pub linkCount: I64 = 0
+	pub links: List[String] = []
+	pub service: String = ""
+	pub version: String = ""
+	pub error: String = ""
+}
+
+/// Aggregated dashboard metrics computed from a list of probe results.
+pub struct Metrics {
+	pub total: I64 = 0
+	pub healthy: I64 = 0
+	pub failed: I64 = 0
+	pub healthPct: I64 = 0
+	pub avgLatencyMs: I64 = 0
+	pub maxLatencyMs: I64 = 0
+}
+
+/// Validated probe budgets shared by config, HTTP probing, and archive verification.
+pub struct LimitsConfig {
+	pub timeoutMs: I64 = 2500
+	pub maxTargets: I64 = 16
+	pub maxBodyBytes: I64 = 1_048_576
+	pub maxRedirects: I64 = 3
+	pub maxLatencyMs: I64 = 4_000
+}
+
+/// Fully validated runtime configuration from pulse.toml + PULSE_* environment.
+pub struct PulseConfig {
+	pub title: String = PULSE_DEFAULT_TITLE
+	pub format: String = "targz"
+	pub color: Bool = true
+	pub limits: LimitsConfig = LimitsConfig{}
+	pub targets: List[Target] = []
+}
+
+/// Deterministic inputs for the HTML report and summary snapshot.
+pub struct ReportData {
+	pub title: String
+	pub version: String
+	pub generatedAt: String
+	pub generatedDisplay: String
+	pub timezone: String
+	pub humanized: String
+	pub fingerprint: String
+	pub metrics: Metrics
+	pub results: List[ProbeResult]
+	pub cardPng: List[U8]
+}
+
+/// Parsed manifest.txt fields embedded in a signed bundle.
+pub struct ManifestData {
+	pub version: String = ""
+	pub generatedAt: String = ""
+	pub timezone: String = ""
+	pub title: String = ""
+	pub targets: I64 = 0
+	pub healthy: I64 = 0
+	pub failed: I64 = 0
+	pub healthPct: I64 = 0
+	pub avgLatencyMs: I64 = 0
+	pub reportSha256: String = ""
+	pub cardSha256: String = ""
+}
+
+/// Result of packing and signing a pulse bundle.
+pub struct BundleResult {
+	pub bytes: List[U8]
+	pub format: String
+	pub pubKeyHex: String
+	pub manifestSha256: String
+	pub manifest: ManifestData
+	pub entries: List[String]
+}
+
+/// Result of verifying a signed archive, hashes, and Ed25519 signature.
+pub struct BundleVerification {
+	pub format: String
+	pub entries: List[String]
+	pub pubKeyHex: String
+	pub manifestSha256: String
+	pub reportSha256: String
+	pub cardSha256: String
+	pub manifest: ManifestData
+}
+
+/// Result of the `seal` AEAD round-trip demonstration.
+pub struct SealResult {
+	pub keyHex: String
+	pub token: String
+	pub plaintext: String
+	pub roundTripOk: Bool
+}
+
+def LimitsConfig {
+	/// Returns the default probe limits.
+	pub fun Default() -> LimitsConfig {
+		LimitsConfig{}
+	}
+
+	/// Converts probe limits into a validated `grove.limits.Limits` value.
+	pub fun ToGroveLimits(self) -> limits.Limits {
+		var lim = limits.Limits.Default()
+		lim.maxBytes = self.maxBodyBytes
+		lim.connectTimeoutMs = self.timeoutMs
+		lim.ioTimeoutMs = self.timeoutMs
+		lim.maxRedirects = self.maxRedirects
+		lim
+	}
+
+	/// Validates all numeric probe limits and returns `.InvalidConfig` on bad values.
+	pub fun Validate(self) -> Unit ! err.GroveError {
+		if self.timeoutMs < 1 || self.timeoutMs > 60_000 {
+			return .Err(err.GroveError.New(.InvalidConfig, "pulse.limits", "probe.timeout_ms must be in 1..60000"))
+		}
+		if self.maxTargets < 1 || self.maxTargets > 256 {
+			return .Err(err.GroveError.New(.InvalidConfig, "pulse.limits", "probe.max_targets must be in 1..256"))
+		}
+		if self.maxBodyBytes < 1024 || self.maxBodyBytes > 67_108_864 {
+			return .Err(err.GroveError.New(.InvalidConfig, "pulse.limits", "probe.max_body_bytes must be in 1024..67108864"))
+		}
+		if self.maxRedirects < 0 || self.maxRedirects > 20 {
+			return .Err(err.GroveError.New(.InvalidConfig, "pulse.limits", "probe.max_redirects must be in 0..20"))
+		}
+		if self.maxLatencyMs < 1 || self.maxLatencyMs > 60_000_000 {
+			return .Err(err.GroveError.New(.InvalidConfig, "pulse.limits", "probe.max_latency_ms must be in 1..60000000"))
+		}
+		.Ok(.())
+	}
+}
+
+def PulseConfig {
+	/// Returns the default configuration used when pulse.toml is absent.
+	pub fun Default() -> PulseConfig {
+		PulseConfig{
+			title: PULSE_DEFAULT_TITLE
+			format: "targz"
+			color: true
+			limits: LimitsConfig.Default()
+			targets: []
+		}
+	}
+}
+
+def ProbeKind {
+	/// Formats the kind for manifests, config diagnostics, and the HTML report.
+	pub fun Name(self) -> String {
+		match self {
+			.Html => "html"
+			.Json => "json"
+		}
+	}
+}
+
+/// Computes aggregate metrics with overflow-safe latency averaging.
+pub fun ComputeMetrics(results: List[ProbeResult]) -> Metrics {
+	let total = results.Len()
+	var healthy: I64 = 0
+	var maxLat: I64 = 0
+	var sumLat: I64 = 0
+	var i: I64 = 0
+	for i < total {
+		let r = results[i]
+		if r.healthy {
+			healthy += 1
+		}
+		let lat = if r.latencyMs < 0 { 0 } else { r.latencyMs }
+		if lat > maxLat {
+			maxLat = lat
+		}
+		if sumLat > PULSE_I64_MAX - lat {
+			sumLat = PULSE_I64_MAX
+		} else {
+			sumLat += lat
+		}
+		i += 1
+	}
+	let failed = total - healthy
+	let healthPct = if total > 0 { (healthy * 100 + total / 2) / total } else { 0 }
+	let avgLat = if total > 0 { sumLat / total } else { 0 }
+	Metrics{
+		total: total
+		healthy: healthy
+		failed: failed
+		healthPct: healthPct
+		avgLatencyMs: avgLat
+		maxLatencyMs: maxLat
+	}
+}
+
+/// Returns deterministic default probe results for the `card` subcommand.
+pub fun DefaultCardResults() -> List[ProbeResult] {
+	let results: List[ProbeResult] = [ProbeResult{
+		name: "Grove Home"
+		url: "https://example.invalid/"
+		kind: .Html
+		healthy: true
+		status: 200
+		latencyMs: 12
+		title: "Grove Home"
+		metaDescription: "Pure-Lin toolkit"
+		h1: "Grove"
+		linkCount: 3
+		links: ["/docs", "/api/health", "/status"]
+	}, ProbeResult{
+		name: "Grove API"
+		url: "https://example.invalid/api/health"
+		kind: .Json
+		healthy: true
+		status: 200
+		latencyMs: 4
+		service: "grove-api"
+		version: "0.2.1"
+	}, ProbeResult{
+		name: "Degraded Service"
+		url: "https://example.invalid/degraded"
+		kind: .Html
+		healthy: false
+		status: 503
+		latencyMs: 23
+		error: "HTTP 503 Service Unavailable"
+	}]
+	results
+}

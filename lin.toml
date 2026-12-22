@@ -1,0 +1,13 @@
+[package]
+name = "grove-pulse"
+version = "0.1.0"
+lin = ">=0.19.3"
+entry = "src"
+description = "Flagship pure-Lin dogfood showcase uniting all 12 grove modules: site health prober, Canvas PNG status card, HTML report, and Ed25519-signed archive bundler."
+description_zh = "串联全部 12 个 grove 模块的纯 Lin 旗舰标杆示例：站点健康巡检、Canvas PNG 状态卡、HTML 仪表盘报告与 Ed25519 签名归档打包器。"
+license = "Apache-2.0"
+
+[dependencies]
+# Note: uses local path while linlang-dev/packages#39 registers lin-community/grove;
+# once indexed, switch to: "lin-community/grove" = ">=0.2.1"
+grove = { path = "../../grove" }

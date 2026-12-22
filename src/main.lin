@@ -1,0 +1,369 @@
+//! CLI app declaration, 5 subcommands, artifact pipeline, and process entry point.
+
+import grove.archive
+import grove.cli
+import grove.crypto
+import grove.datetime
+import grove.err
+import grove.limits
+import std.fs
+import std.io
+import std.os
+import std.path
+import std.strings
+
+fun WritePulse[W](var out: W, text: String) -> Unit ! err.GroveError where W: io.Writer {
+	match io.WriteString(var out, text) {
+		.Ok(_) => .Ok(.())
+		.Err(e) => .Err(err.GroveError.New(.Io, "pulse.write", e.ToString()))
+	}
+}
+
+fun WritePulseBytes(pathText: String, data: List[U8]) -> Unit ! err.GroveError {
+	match fs.WriteBytes(pathText, data) {
+		.Ok(_) => .Ok(.())
+		.Err(e) => .Err(err.GroveError.Wrap(.Io, "pulse.write", "failed to write " + pathText, e.ToString()))
+	}
+}
+
+fun WritePulseText(pathText: String, content: String) -> Unit ! err.GroveError {
+	match fs.WriteText(pathText, content) {
+		.Ok(_) => .Ok(.())
+		.Err(e) => .Err(err.GroveError.Wrap(.Io, "pulse.write", "failed to write " + pathText, e.ToString()))
+	}
+}
+
+fun EnsurePulseDir(dirPath: String) -> Unit ! err.GroveError {
+	if dirPath.Len() == 0 || dirPath == "." { return .Ok(.()) }
+	match fs.EnsureDir(dirPath) {
+		.Ok(_) => .Ok(.())
+		.Err(e) => .Err(err.GroveError.Wrap(.Io, "pulse.mkdir", "failed to create directory " + dirPath, e.ToString()))
+	}
+}
+
+fun JoinPulsePath(dirPath: String, name: String) -> String {
+	path.Path.New(dirPath).Join(name).ToString()
+}
+
+fun ArchiveFormatForName(fmtName: String) -> archive.ArchiveFormat {
+	if fmtName == "zip" {
+		archive.ArchiveFormat.Zip
+	} else {
+		archive.ArchiveFormat.TarGz
+	}
+}
+
+pub struct RunOutcome {
+	pub cardPng: List[U8]
+	pub reportHtml: String
+	pub reportData: ReportData
+	pub bundle: BundleResult
+	pub verification: BundleVerification
+	pub cardPath: String
+	pub reportPath: String
+	pub bundlePath: String
+	pub pubKeyPath: String
+}
+
+fun FinalizeOutputs(outDir: String, formatName: String, cfg: PulseConfig, tz: String, results: List[ProbeResult]) -> RunOutcome ! err.GroveError {
+	if outDir.Len() == 0 {
+		return .Err(err.GroveError.New(.InvalidInput, "pulse.out", "output directory must not be empty"))
+	}
+	let offset = try ResolveOffset(tz)
+	let now = NowInOffset(offset)
+	let reference = datetime.DateTime.NowUtc()
+	let generatedAt = FormatRfc3339Stamp(now)
+	let generatedDisplay = FormatDisplayStamp(now)
+	let humanized = HumanizeRelative(now, reference)
+	let timezone = now.Offset().Format()
+	let metrics = ComputeMetrics(results)
+	let cardPng = try RenderStatusCard(metrics, results)
+	let fingerprint = crypto.Sha256Hex(cardPng)
+	let reportData = ReportData{
+		title: cfg.title
+		version: PULSE_VERSION
+		generatedAt: generatedAt
+		generatedDisplay: generatedDisplay
+		timezone: timezone
+		humanized: humanized
+		fingerprint: fingerprint
+		metrics: metrics
+		results: results
+		cardPng: cardPng
+	}
+	let reportHtml = try RenderReport(reportData)
+	let archiveFmt = ArchiveFormatForName(formatName)
+	let bundle = try BuildBundle(archiveFmt, reportData, reportHtml)
+	let verification = try VerifyBundle(bundle.bytes, archiveFmt, bundle.pubKeyHex, archive.ExtractOptions.Default())
+	try EnsurePulseDir(outDir)
+	let cardPath = JoinPulsePath(outDir, "status-card.png")
+	let reportPath = JoinPulsePath(outDir, "report.html")
+	let bundleName = if formatName == "zip" { "pulse-bundle.zip" } else { "pulse-bundle.tar.gz" }
+	let bundlePath = JoinPulsePath(outDir, bundleName)
+	let pubKeyPath = JoinPulsePath(outDir, "pubkey.hex")
+	try WritePulseBytes(cardPath, cardPng)
+	try WritePulseText(reportPath, reportHtml)
+	try WritePulseBytes(bundlePath, bundle.bytes)
+	try WritePulseText(pubKeyPath, bundle.pubKeyHex + "\n")
+	.Ok(RunOutcome{
+		cardPng: cardPng
+		reportHtml: reportHtml
+		reportData: reportData
+		bundle: bundle
+		verification: verification
+		cardPath: cardPath
+		reportPath: reportPath
+		bundlePath: bundlePath
+		pubKeyPath: pubKeyPath
+	})
+}
+
+fun RunMockPreflight(baseUrl: String) -> String {
+	var homeOk = false
+	var homeBytes: I64 = 0
+	match GetTextDefault(baseUrl + "/") {
+		.Ok(text) => {
+			homeBytes = text.Len()
+			homeOk = text.Contains("<title>")
+		}
+		.Err(_) => .()
+	}
+	var service = ""
+	var version = ""
+	var apiOk = false
+	match GetJsonDefault(baseUrl + "/api/health") {
+		.Ok(j) => {
+			service = JsonFieldString(j, "service")
+			version = JsonFieldString(j, "version")
+			apiOk = JsonFieldBool(j, "ok")
+		}
+		.Err(_) => .()
+	}
+	"preflight home=" + (if homeOk { "ok(" + homeBytes.ToString() + "B)" } else { "failed" }) + " api=" + (if service.Len() > 0 { service } else { "failed" }) + " ok=" + (if apiOk { "true" } else { "false" }) + " version=" + version
+}
+
+fun RunDemo[W](var out: W, outDir: String, rawFormat: String, configPath: String, tz: String) -> Unit ! err.GroveError where W: io.Writer {
+	let formatName = try ParseArchiveFormatName(rawFormat)
+	let cfg = try LoadConfig(configPath)
+	_ = try ResolveOffset(tz)
+	let expectedRequests: I64 = 5
+	let mock = try StartMockServer(expectedRequests)
+	let preflight = RunMockPreflight(mock.baseUrl)
+	let targets = DemoTargets(mock.baseUrl)
+	let results = try ProbeTargets(targets, cfg.limits)
+	let served = mock.task.Join()
+	if served != expectedRequests {
+		return .Err(err.GroveError.New(.Internal, "pulse.demo", "mock server served " + served.ToString() + "/" + expectedRequests.ToString() + " expected requests"))
+	}
+	let outcome = try FinalizeOutputs(outDir, formatName, cfg, tz, results)
+	let dash = DashboardData{
+		title: cfg.title
+		version: PULSE_VERSION
+		generatedAt: outcome.reportData.generatedAt
+		generatedDisplay: outcome.reportData.generatedDisplay
+		timezone: outcome.reportData.timezone
+		humanized: outcome.reportData.humanized
+		metrics: outcome.reportData.metrics
+		results: results
+		outDir: outDir
+		cardPath: outcome.cardPath
+		reportPath: outcome.reportPath
+		bundlePath: outcome.bundlePath
+		pubKeyHex: outcome.bundle.pubKeyHex
+		fingerprint: outcome.reportData.fingerprint
+		verifyOk: true
+		mockBaseUrl: mock.baseUrl
+		preflight: preflight
+	}
+	try WritePulse(var out, RenderDashboard(dash) + "\n")
+	.Ok(.())
+}
+
+fun RunCheck[W](var out: W, outDir: String, rawFormat: String, configPath: String, tz: String) -> Unit ! err.GroveError where W: io.Writer {
+	let formatName = try ParseArchiveFormatName(rawFormat)
+	let cfg = try LoadConfig(configPath)
+	if cfg.targets.Len() == 0 {
+		return .Err(err.GroveError.New(.InvalidConfig, "pulse.check", "no targets configured: add [[targets]] to " + configPath + " or use `demo`"))
+	}
+	let results = try ProbeTargets(cfg.targets, cfg.limits)
+	let outcome = try FinalizeOutputs(outDir, formatName, cfg, tz, results)
+	let dash = DashboardData{
+		title: cfg.title
+		version: PULSE_VERSION
+		generatedAt: outcome.reportData.generatedAt
+		generatedDisplay: outcome.reportData.generatedDisplay
+		timezone: outcome.reportData.timezone
+		humanized: outcome.reportData.humanized
+		metrics: outcome.reportData.metrics
+		results: results
+		outDir: outDir
+		cardPath: outcome.cardPath
+		reportPath: outcome.reportPath
+		bundlePath: outcome.bundlePath
+		pubKeyHex: outcome.bundle.pubKeyHex
+		fingerprint: outcome.reportData.fingerprint
+		verifyOk: true
+	}
+	try WritePulse(var out, RenderDashboard(dash) + "\n")
+	.Ok(.())
+}
+
+fun RunCard[W](var out: W, outPath: String, configPath: String, tz: String) -> Unit ! err.GroveError where W: io.Writer {
+	let cfg = try LoadConfig(configPath)
+	_ = try ResolveOffset(tz)
+	if outPath.Len() == 0 {
+		return .Err(err.GroveError.New(.InvalidInput, "pulse.card", "output path must not be empty"))
+	}
+	let results = DefaultCardResults()
+	let metrics = ComputeMetrics(results)
+	let png = try RenderStatusCard(metrics, results)
+	let parent = path.Path.New(outPath).Dir().ToString()
+	if parent.Len() > 0 && parent != "." {
+		try EnsurePulseDir(parent)
+	}
+	try WritePulseBytes(outPath, png)
+	let pairs: List[cli.KeyVal] = [cli.KeyVal{ key: "status"; value: cli.Success("rendered") }, cli.KeyVal{ key: "path"; value: outPath }, cli.KeyVal{ key: "dimensions"; value: "960x480" }, cli.KeyVal{ key: "bytes"; value: png.Len().ToString() }, cli.KeyVal{ key: "title"; value: cfg.title }, cli.KeyVal{
+		key: "targets"
+		value: metrics.total.ToString() + " sample endpoints"
+	}]
+	try WritePulse(var out, cli.Panel("Status Card", cli.KeyValue(pairs)) + "\n")
+	.Ok(.())
+}
+
+fun RunVerifyCode[W](var out: W, bundlePath: String, pubKeyHex: String) -> I64 ! err.GroveError where W: io.Writer {
+	let bytes = match limits.ReadFileBounded(bundlePath, limits.DEFAULT_MAX_BYTES) {
+		.Ok(b) => b
+		.Err(e) => {
+			try WritePulse(var out, RenderVerifyFailure(e.ToString()) + "\n")
+			return .Ok(1)
+		}
+	}
+	let fmt = archive.DetectFormat(bytes, bundlePath)
+	match VerifyBundle(bytes, fmt, pubKeyHex, archive.ExtractOptions.Default()) {
+		.Ok(verification) => {
+			try WritePulse(var out, RenderVerifyPanel(verification) + "\n")
+			.Ok(0)
+		}
+		.Err(e) => {
+			try WritePulse(var out, RenderVerifyFailure(e.ToString()) + "\n")
+			.Ok(1)
+		}
+	}
+}
+
+fun RunSeal[W](var out: W, text: String, keyHex: String) -> Unit ! err.GroveError where W: io.Writer {
+	let sealed = try SealText(text, keyHex)
+	try WritePulse(var out, RenderSealPanel(sealed) + "\n")
+	.Ok(.())
+}
+
+/// Declarative CLI app with global --config/--tz and 5 subcommands.
+pub fun BuildApp() -> cli.App {
+	let demo = cli.Command.New("demo", "Run the offline loopback demo end to end").Flag(cli.FlagSpec{
+		name: "out"
+		kind: .Str
+		defaultVal: "out"
+		help: "Output directory"
+	}).Flag(cli.FlagSpec{
+		name: "format"
+		kind: .Str
+		defaultVal: "targz"
+		help: "Archive format (targz|zip)"
+	})
+	let check = cli.Command.New("check", "Probe configured targets and emit artifacts").Flag(cli.FlagSpec{
+		name: "out"
+		kind: .Str
+		defaultVal: "out"
+		help: "Output directory"
+	}).Flag(cli.FlagSpec{
+		name: "format"
+		kind: .Str
+		defaultVal: "targz"
+		help: "Archive format (targz|zip)"
+	})
+	let card = cli.Command.New("card", "Render a 960x480 PNG status card").Flag(cli.FlagSpec{
+		name: "out"
+		kind: .Str
+		defaultVal: "status-card.png"
+		help: "PNG output path"
+	})
+	let verify = cli.Command.New("verify", "Verify a signed pulse archive").Flag(cli.FlagSpec{
+		name: "pubkey"
+		kind: .Str
+		required: true
+		help: "Ed25519 public key hex (64 chars)"
+	}).Arg(cli.ArgSpec{
+		name: "bundle"
+		required: true
+		help: "Archive path (.tar.gz or .zip)"
+	})
+	let seal = cli.Command.New("seal", "Encrypt and decrypt text with XChaCha20-Poly1305").Flag(cli.FlagSpec{
+		name: "key"
+		kind: .Str
+		defaultVal: ""
+		help: "Optional 64-char key hex; generated when empty"
+	}).Arg(cli.ArgSpec{ name: "text"; required: true; help: "Text to seal" })
+	return cli.App.New("grove-pulse", "0.1.0", "Pure-Lin site health prober, status card renderer & signed bundler").Flag(cli.FlagSpec{
+		name: "config"
+		kind: .Str
+		defaultVal: "pulse.toml"
+		help: "Config file path (optional)"
+	}).Flag(cli.FlagSpec{
+		name: "tz"
+		kind: .Str
+		defaultVal: "+08:00"
+		help: "Fixed timezone offset (e.g. +08:00)"
+	}).Subcommand(demo).Subcommand(check).Subcommand(card).Subcommand(verify).Subcommand(seal)
+}
+
+/// Executes a parsed command writing terminal output to an injected writer.
+pub fun HandleWithWriter[W](m: cli.Matches, var out: W) -> I64 ! err.GroveError where W: io.Writer {
+	let cmd = match m.Subcommand() {
+		.Some(name) => name
+		.None => ""
+	}
+	let configPath = m.StrOr("config", "pulse.toml")
+	let tz = m.StrOr("tz", "+08:00")
+	if cmd == "demo" {
+		let outDir = m.StrOr("out", "out")
+		let formatName = m.StrOr("format", "targz")
+		try RunDemo(var out, outDir, formatName, configPath, tz)
+		return .Ok(0)
+	}
+	if cmd == "check" {
+		let outDir = m.StrOr("out", "out")
+		let formatName = m.StrOr("format", "targz")
+		try RunCheck(var out, outDir, formatName, configPath, tz)
+		return .Ok(0)
+	}
+	if cmd == "card" {
+		let outPath = m.StrOr("out", "status-card.png")
+		try RunCard(var out, outPath, configPath, tz)
+		return .Ok(0)
+	}
+	if cmd == "verify" {
+		let bundlePath = try m.Arg("bundle")
+		let pubKeyHex = try m.Str("pubkey")
+		return RunVerifyCode(var out, bundlePath, pubKeyHex)
+	}
+	if cmd == "seal" {
+		let text = try m.Arg("text")
+		let keyHex = m.StrOr("key", "")
+		try RunSeal(var out, text, keyHex)
+		return .Ok(0)
+	}
+	.Err(err.GroveError.New(.InvalidInput, "pulse.cli", "missing or unknown subcommand (try --help)"))
+}
+
+/// Process-stdout handler used by `App.Run`.
+pub fun HandleMatches(m: cli.Matches) -> I64 ! err.GroveError {
+	var out = os.Stdout.New()
+	defer {
+		os.FlushStdout()
+	}
+	HandleWithWriter(m, var out)
+}
+
+pub fun Main() -> I64 {
+	BuildApp().Run(HandleMatches)
+}
