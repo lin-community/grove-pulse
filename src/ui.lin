@@ -136,7 +136,7 @@ pub fun RenderDashboard(d: DashboardData, useColor: Bool) -> String {
 
 /// Renders the `verify` subcommand success panel.
 pub fun RenderVerifyPanel(v: BundleVerification, useColor: Bool) -> String {
-	let pairs: List[cli.KeyVal] = [cli.KeyVal{ key: "status"; value: UiSuccess("Verified", useColor) }, cli.KeyVal{ key: "format"; value: v.format }, cli.KeyVal{ key: "entries"; value: String.Join(v.entries, ", ") }, cli.KeyVal{ key: "title"; value: v.manifest.title }, cli.KeyVal{
+	let pairs: List[cli.KeyVal] = [cli.KeyVal{ key: "status"; value: UiSuccess("Verified", useColor) }, cli.KeyVal{ key: "format"; value: v.format }, cli.KeyVal{ key: "entries"; value: String.Join(v.entries.AsSlice(), ", ") }, cli.KeyVal{ key: "title"; value: v.manifest.title }, cli.KeyVal{
 		key: "generated_at"
 		value: v.manifest.generatedAt + " (" + v.manifest.timezone + ")"
 	}, cli.KeyVal{

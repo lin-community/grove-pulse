@@ -3,31 +3,50 @@
 //! Precedence is: built-in defaults < pulse.toml < PULSE_* environment variables.
 //! Invalid syntax or semantic values are normalized to `.InvalidConfig`.
 
+import grove.archive
 import grove.config
 import grove.err
 import std.strings
+
+const DEFAULT_PULSE_TOML: String = """
+	[output]
+	title = "Grove Pulse"
+	format = "targz"
+
+	[probe]
+	timeout_ms = 2500
+	max_targets = 16
+	max_body_bytes = 1048576
+	max_redirects = 3
+	max_latency_ms = 4000
+
+	[ui]
+	color = true
+	"""
 
 fun PulseConfigError(message: String) -> err.GroveError {
 	err.GroveError.New(.InvalidConfig, "pulse.config", message)
 }
 
-fun PulseEnvPaths() -> List[String] {
-	let paths: List[String] = ["output.title", "output.format", "probe.timeout_ms", "probe.max_targets", "probe.max_body_bytes", "probe.max_redirects", "probe.max_latency_ms", "ui.color"]
-	paths
+fun DefaultPulseConfigSchema() -> config.Config ! err.GroveError {
+	match config.Config.Parse(DEFAULT_PULSE_TOML, .Toml) {
+		.Ok(c) => .Ok(c)
+		.Err(e) => .Err(PulseConfigError("invalid built-in config schema: " + e.message))
+	}
 }
 
-fun EnsureIntIfPresent(cfg: config.Config, path: String) -> Unit ! err.GroveError {
-	if !cfg.Has(path) { return .Ok(.()) }
-	match cfg.Int(path) {
-		.Ok(_) => .Ok(.())
+fun StrictIntOr(cfg: config.Config, path: String, fallback: I64) -> I64 ! err.GroveError {
+	match cfg.IntStrict(path) {
+		.Ok(.Some(v)) => .Ok(v)
+		.Ok(.None) => .Ok(fallback)
 		.Err(e) => .Err(PulseConfigError("invalid integer at " + path + ": " + e.message))
 	}
 }
 
-fun EnsureBoolIfPresent(cfg: config.Config, path: String) -> Unit ! err.GroveError {
-	if !cfg.Has(path) { return .Ok(.()) }
-	match cfg.Bool(path) {
-		.Ok(_) => .Ok(.())
+fun StrictBoolOr(cfg: config.Config, path: String, fallback: Bool) -> Bool ! err.GroveError {
+	match cfg.BoolStrict(path) {
+		.Ok(.Some(v)) => .Ok(v)
+		.Ok(.None) => .Ok(fallback)
 		.Err(e) => .Err(PulseConfigError("invalid boolean at " + path + ": " + e.message))
 	}
 }
@@ -41,7 +60,7 @@ fun EnsureStrIfPresent(cfg: config.Config, path: String) -> Unit ! err.GroveErro
 }
 
 fun ParseTargetKind(raw: String) -> ProbeKind ! err.GroveError {
-	let kind = raw.Trim().ToLower()
+	let kind = raw.Trim().ToAsciiLower()
 	if kind == "html" { return .Ok(.Html) }
 	if kind == "json" { return .Ok(.Json) }
 	.Err(PulseConfigError("target kind must be 'html' or 'json', got '" + raw + "'"))
@@ -101,12 +120,6 @@ fun ParseTargets(cfg: config.Config, maxTargets: I64) -> List[Target] ! err.Grov
 fun BuildPulseConfig(cfg: config.Config) -> PulseConfig ! err.GroveError {
 	try EnsureStrIfPresent(cfg, "output.title")
 	try EnsureStrIfPresent(cfg, "output.format")
-	try EnsureIntIfPresent(cfg, "probe.timeout_ms")
-	try EnsureIntIfPresent(cfg, "probe.max_targets")
-	try EnsureIntIfPresent(cfg, "probe.max_body_bytes")
-	try EnsureIntIfPresent(cfg, "probe.max_redirects")
-	try EnsureIntIfPresent(cfg, "probe.max_latency_ms")
-	try EnsureBoolIfPresent(cfg, "ui.color")
 
 	let title = cfg.StrOr("output.title", PULSE_DEFAULT_TITLE).Trim()
 	if title.Len() == 0 {
@@ -115,19 +128,19 @@ fun BuildPulseConfig(cfg: config.Config) -> PulseConfig ! err.GroveError {
 	if title.Len() > 160 || title.Contains("\n") || title.Contains("\r") {
 		return .Err(PulseConfigError("output.title must be a single line of at most 160 bytes"))
 	}
-	let format = cfg.StrOr("output.format", "targz").Trim().ToLower()
+	let format = cfg.StrOr("output.format", "targz").Trim().ToAsciiLower()
 	if format != "targz" && format != "zip" {
 		return .Err(PulseConfigError("output.format must be 'targz' or 'zip', got '" + format + "'"))
 	}
 	let limits = LimitsConfig{
-		timeoutMs: cfg.IntOr("probe.timeout_ms", 2500)
-		maxTargets: cfg.IntOr("probe.max_targets", 16)
-		maxBodyBytes: cfg.IntOr("probe.max_body_bytes", 1_048_576)
-		maxRedirects: cfg.IntOr("probe.max_redirects", 3)
-		maxLatencyMs: cfg.IntOr("probe.max_latency_ms", 4_000)
+		timeoutMs: try StrictIntOr(cfg, "probe.timeout_ms", 2500)
+		maxTargets: try StrictIntOr(cfg, "probe.max_targets", 16)
+		maxBodyBytes: try StrictIntOr(cfg, "probe.max_body_bytes", 1_048_576)
+		maxRedirects: try StrictIntOr(cfg, "probe.max_redirects", 3)
+		maxLatencyMs: try StrictIntOr(cfg, "probe.max_latency_ms", 4_000)
 	}
 	try limits.Validate()
-	let color = cfg.BoolOr("ui.color", true)
+	let color = try StrictBoolOr(cfg, "ui.color", true)
 	let targets = try ParseTargets(cfg, limits.maxTargets)
 	.Ok(PulseConfig{
 		title: title
@@ -146,23 +159,34 @@ pub fun ParseConfigText(src: String, envMap: Map[String, String]) -> PulseConfig
 			return .Err(PulseConfigError("invalid TOML: " + e.message))
 		}
 	}
-	BuildPulseConfig(parsed.WithEnvMap("PULSE_", envMap))
+	let schema = try DefaultPulseConfigSchema()
+	BuildPulseConfig(schema.Merge(parsed).WithEnvMap("PULSE_", envMap))
 }
 
-/// Loads an optional pulse.toml file, then applies process PULSE_* env overrides via WithEnvKeys.
+/// Loads an optional pulse.toml file, merges it over the built-in schema, then
+/// applies all PULSE_* process environment overrides via `Config.WithEnv`.
 pub fun LoadConfig(filePath: String) -> PulseConfig ! err.GroveError {
-	let base = match config.Config.LoadOptional(filePath) {
+	let schema = try DefaultPulseConfigSchema()
+	let fileCfg = match config.Config.LoadOptional(filePath) {
 		.Ok(c) => c
 		.Err(e) => {
 			return .Err(PulseConfigError("failed to load config '" + filePath + "': " + e.message))
 		}
 	}
-	BuildPulseConfig(base.WithEnvKeys("PULSE_", PulseEnvPaths()))
+	BuildPulseConfig(schema.Merge(fileCfg).WithEnv("PULSE_"))
 }
 
-/// Resolves the archive format name used by CLI flags and config.
+/// Resolves the archive format name used by CLI flags and config via `archive.ParseFormat`.
 pub fun ParseArchiveFormatName(raw: String) -> String ! err.GroveError {
-	let fmt = raw.Trim().ToLower()
-	if fmt == "targz" || fmt == "zip" { return .Ok(fmt) }
-	.Err(err.GroveError.New(.InvalidInput, "pulse.format", "unsupported archive format '" + raw + "' (use targz or zip)"))
+	let fmt = match archive.ParseFormat(raw.Trim()) {
+		.Ok(f) => f
+		.Err(_) => {
+			return .Err(err.GroveError.New(.InvalidInput, "pulse.format", "unsupported archive format '" + raw + "' (use targz or zip)"))
+		}
+	}
+	match fmt {
+		.TarGz => .Ok(fmt.Name())
+		.Zip => .Ok(fmt.Name())
+		_ => .Err(err.GroveError.New(.InvalidInput, "pulse.format", "unsupported archive format '" + raw + "' (use targz or zip)"))
+	}
 }

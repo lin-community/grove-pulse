@@ -2,12 +2,17 @@
 
 **grove-pulse** is a pure-Lin site health prober, 960×480 PNG status-card renderer,
 offline HTML dashboard generator, and Ed25519-signed archive bundler. It is the
-flagship dogfood showcase that exercises **all 12 `grove` 0.2.1 modules** in real
-production roles — no demo stubs, no single-file monolith, and no external network
-required to run the built-in loopback demo.
+flagship dogfood showcase that exercises **all 12 core `grove` modules** through the
+**`grove 0.3.0`-quality APIs** on **`Lin 0.20.2`** in real production roles — no demo
+stubs, no single-file monolith, and no external network required to run the built-in
+loopback demo.
 
 - Pure Lin: zero `std.ffi`, `@Extern`, `@Link`, `curl`, `stty`, atomic spinlocks, or String range slicing in non-test source.
-- Built and verified with the official isolated Lin `0.19.4` toolchain (`lin >=0.19.3`).
+- Built and verified with the official isolated Lin `0.20.2` toolchain (`lin >=0.20.2`),
+  against the local `../../grove` path dependency (`grove 0.3.0`-quality APIs; `lin.lock`
+  committed with 18 registry dependencies including `font`/`router`, no `zip`).
+- Official Lin blue-cyan visual identity (`#29A8FF → #007ACC` / `#005A9E`) on the status
+  card and HTML report, including the official "L" mark and favicon.
 - One command prints a rounded terminal dashboard and writes `status-card.png`,
   `report.html`, a signed `pulse-bundle.tar.gz` / `.zip`, and `pubkey.hex`.
 
@@ -15,7 +20,7 @@ required to run the built-in loopback demo.
 
 ```bash
 # From showcase/grove-pulse; adjust LIN_HOME to your Lin toolchain root.
-export LIN_HOME="$(cd ../.. && pwd)/lin/.lin/toolchains/0.19.4"
+export LIN_HOME="$(cd ../.. && pwd)/lin/.lin/toolchains/0.20.2"
 LIN="$LIN_HOME/bin/lin"
 
 $LIN fetch .
@@ -35,23 +40,23 @@ exit code `0` — without touching the public internet.
 
 ```text
 pulse.toml + PULSE_* env
-        │  grove.config  (LoadOptional / WithEnvKeys / WithEnvMap / typed accessors)
+        │  grove.config  (LoadOptional / WithEnv / WithEnvMap / IntStrict / BoolStrict)
         ▼
   PulseConfig + LimitsConfig ── grove.err (uniform error kinds) + grove.limits (safe budgets)
         │
-        ├── built-in loopback mock (std.net TCP, 127.0.0.1:0)
+        ├── built-in loopback mock (grove.testing.LoopbackServer, 127.0.0.1:0)
         │       │  grove.http  (Client.New / Request / TimeoutMs / Send + GetText / GetJson one-liners)
-        │       │  grove.html  (ParseWith / Title / SelectOne meta / Select h1 + a[href])
+        │       │  grove.html  (ParseWith RCDATA / Title / SelectOne meta / Select h1 + a[href])
         │       │  grove.datetime (NowUtc / Offset.Parse / WithOffset / FormatRfc3339 / Humanize / Span.Between)
         │       ▼
         │   ProbeResult[] ──► Metrics
         │
-        ├── grove.img.Canvas ──► 960×480 status-card.png (in-place, zero-copy IntoImage)
-        ├── grove.tmpl        ──► report.html (CompileWith + immutable Context.With*, auto-escape)
-        ├── grove.archive     ──► tar.gz / zip (PackBytes / UnpackBytes / ListEntries / ExtractOptions.Default)
-        ├── grove.crypto      ──► manifest SHA-256 + Ed25519 signature + AEAD seal (ConstantTimeEqual)
-        ├── grove.testing     ──► 10 end-to-end/adversarial tests (Eq/Ne/Contains/StartsWith/ErrKind/Ok/TempWorkspace/AssertSnapshot)
-        └── grove.cli         ──► app/5 subcommands + rounded terminal dashboard (Panel/KeyValue/Divider/RenderTable/colors)
+        ├── grove.img.Canvas ──► 960×480 status-card.png (palette + DrawAsciiText + official logo, zero-copy IntoImage)
+        ├── grove.tmpl        ──► report.html (CompileWith + Value.FromMap/FromStrMap/FromList + inline SVG + auto-escape)
+        ├── grove.archive     ──► tar.gz / zip (ParseFormat / ArchiveFormat.Name / PackBytes / UnpackBytes / ListEntries)
+        ├── grove.crypto      ──► manifest SHA-256 + Ed25519 SignHex/VerifyHex/PublicKeyHex + AEAD seal (ConstantTimeEqual)
+        ├── grove.testing     ──► 10 end-to-end/adversarial tests + LoopbackServer (Eq/Ne/Contains/ErrKind/Ok/TempWorkspace/AssertSnapshot)
+        └── grove.cli         ──► app/5 subcommands + rounded terminal dashboard (RunArgsWithOut / Matches.Provided / Panel / RenderTable)
 ```
 
 ## 12-Module Coverage Matrix
@@ -60,16 +65,16 @@ pulse.toml + PULSE_* env
 | :--- | :--- | :--- |
 | `grove.err` | One error model across config, probe, bundle, CLI; tamper failures are `.InvalidInput` | `GroveError`, `GroveErrorKind`, `New`, `Wrap`, `ToString` |
 | `grove.limits` | Validated probe budgets, bounded archive read for `verify`, image decode limits | `Limits.Default`, `Limits.Validate`, `ReadFileBounded` |
-| `grove.config` | `pulse.toml` + `PULSE_*` env overrides and strict type validation | `Config.LoadOptional`, `Config.Parse`, `WithEnvMap`, `WithEnvKeys`, `StrOr`/`IntOr`/`BoolOr`, `Int`/`Bool` |
-| `grove.cli` | Declarative app + 5 subcommands + terminal UI dashboard | `App.New`, `Subcommand`, `Flag`, `Arg`, `RunArgsWith`, `Run`, `Panel`, `PanelWith`, `KeyValue`, `Divider`, `RenderTable`, `Success`/`Warn`/`Error`/`Info`/`Muted`/`Bold`, `ColorEnabled`, `NewBar` |
+| `grove.config` | `pulse.toml` over default schema + `PULSE_*` env overrides and strict typing | `Config.LoadOptional`, `Config.Parse`, `WithEnv`, `WithEnvMap`, `StrOr`, `IntStrict`/`BoolStrict`, `Has`, `Get` |
+| `grove.cli` | Declarative app + 5 subcommands + terminal UI dashboard | `App.New`, `Subcommand`, `Flag`, `Arg`, `RunArgsWithOut`, `Matches.Provided`, `Run`, `Panel`, `PanelWith`, `KeyValue`, `Divider`, `RenderTable`, `Success`/`Warn`/`Error`/`Info`/`Muted`/`Bold`, `ColorEnabled`, `NewBar` |
 | `grove.http` | Real loopback HTTP probing and one-liner preflight | `Client.New(ClientOptions)`, `Request`, `TimeoutMs`, `Send`, `GetText`, `GetJson` |
-| `grove.html` | SEO audit: title, meta description, h1, link list/count | `ParseWith`, `Document.Title`, `SelectOne("meta[name=description]")`, `Select("h1")`, `Select("a[href]")` |
+| `grove.html` | SEO audit with RCDATA title/textarea: title, meta description, h1, links | `ParseWith`, `Document.Title`, `SelectOne("meta[name=description]")`, `Select("h1")`, `Select("a[href]")` |
 | `grove.datetime` | RFC 3339 timestamps, fixed timezone offsets, relative humanize, duration span | `NowUtc`, `Offset.Parse`, `WithOffset`, `FormatRfc3339`, `Format`, `Humanize`, `Span.Between` |
-| `grove.img` | 960×480 dark status card drawn entirely in place on Canvas | `Canvas.NewWith`, `FillLinearGradient`, `FillRoundedRect`, `DrawRect`, `DrawLine`, `DrawLineAA`, `DrawCircleAA`, `Overlay`, `IntoImage`, `Encode(.Png)`, `DecodeWith` |
-| `grove.tmpl` | Responsive offline dark HTML report with auto-escaping | `Template.CompileWith`, `Context.New().WithStr/WithInt/WithFloat/WithBool/WithList`, `Render` |
-| `grove.crypto` | SHA-256 manifest, Ed25519 signing/verify, AEAD seal round-trip | `Sha256Hex`, `Sha256Text`, `GenerateSigningKey`, `Sign`, `Verify`, `GenerateKey`, `EncryptText`, `DecryptText`, `ConstantTimeEqual` |
-| `grove.archive` | Safe `.tar.gz`/`.zip` packing, unpacking, entry listing | `PackBytes`, `UnpackBytes`, `ListEntries`, `ExtractOptions.Default`, `DetectFormat`, `ArchiveEntry` |
-| `grove.testing` | End-to-end and adversarial regression tests | `Eq`, `Ne`, `Contains`, `StartsWith`, `ErrKind`, `Ok`, `TempWorkspace`, `AssertSnapshot` |
+| `grove.img` | 960×480 branded status card drawn entirely in place on Canvas | `Canvas.NewWith`, `FillLinearGradient`, `FillRoundedRect`, `DrawLineAA`, `DrawCircleAA`, `DrawAsciiText`, `MeasureAsciiText`, `IntoImage`, `Encode(.Png)`, `DecodeWith` |
+| `grove.tmpl` | Responsive offline dark HTML report with inline SVG badge/favicon and auto-escaping | `Template.CompileWith`, `Value.FromMap`, `Value.FromStrMap`, `Value.FromList`, `Context.New().WithStr/WithInt/WithFloat/WithBool/WithValue`, `Render` |
+| `grove.crypto` | SHA-256 manifest, Ed25519 signing/verify, AEAD seal round-trip | `Sha256Hex`, `Sha256Text`, `GenerateSigningKey`, `SignHex`, `VerifyHex`, `PublicKeyHex`, `HexEncode`, `HexDecode`, `GenerateKey`, `EncryptText`, `DecryptText`, `ConstantTimeEqual` |
+| `grove.archive` | Safe `.tar.gz`/`.zip` packing, unpacking, entry listing, format parsing | `ParseFormat`, `ArchiveFormat.Name`, `PackBytes`, `UnpackBytes`, `ListEntries`, `ExtractOptions.Default`, `DetectFormat`, `ArchiveEntry` |
+| `grove.testing` | Loopback demo server + end-to-end and adversarial regression tests | `LoopbackServer.Start/BaseUrl/Port/RequestCount/Close`, `MockRequest`/`MockResponse`, `Eq`, `Ne`, `Contains`, `StartsWith`, `ErrKind`, `Ok`, `TempWorkspace`, `AssertSnapshot` |
 
 ## Demo Terminal Output
 
@@ -123,8 +128,8 @@ $LIN run . -- demo --out out --format targz
 
 | File | Contents |
 | :--- | :--- |
-| `status-card.png` | 960×480 RGBA PNG. Dark slate vertical gradient, rounded top nav with pre-rendered 24×24 geometric pulse badge + 3 status lights, 3 KPI rounded cards with accent bars/glow halos, bottom-left Xiaolin Wu AA latency chart, bottom-right endpoint health progress bars. Shapes only (grove 0.2.1 has no font). |
-| `report.html` | Self-contained dark responsive dashboard: no CDN, inline CSS, embedded `status-card.png` data URL, card SHA-256 fingerprint, endpoint audit table (title/meta/h1/links or health JSON), escaped against XSS via `grove.tmpl`. |
+| `status-card.png` | 960×480 RGBA PNG. Dark modern base with official Lin blue-cyan top bar gradient (`#29A8FF → #007ACC`), three rounded KPI blocks with semantic green/amber/red dots and `UP`/`WARN`/`DOWN` badges, crisp `DrawAsciiText` title/KPI/latency/endpoint labels, AA latency chart, endpoint status rows, and a Canvas-drawn scaled official Lin "L" logo + `Powered by Lin & Grove` corner badge (official geometry: vertical bar x=14,y=10,w=12,h=44 + horizontal bar x=30,y=42,w=20,h=12 from the 64×64 viewBox). |
+| `report.html` | Self-contained modern dark report: no CDN, minimal inline CSS/typography, inline 19-line official Lin SVG `Powered by Lin` header badge, `data:image/svg+xml` favicon, embedded `status-card.png` data URL (byte-identical), card SHA-256 fingerprint, status badges, endpoint audit table (title/meta/h1/links or health JSON), auto-escaped against XSS via `grove.tmpl`. |
 | `pulse-bundle.tar.gz` / `pulse-bundle.zip` | Signed archive with exactly 4 safe entries: `report.html`, `status-card.png`, `manifest.txt` (deterministic metadata + per-file `sha256  <filename>  <hex>` lines), `manifest.sig` (128-char lowercase hex Ed25519 signature over manifest bytes). |
 | `pubkey.hex` | 64-char lowercase Ed25519 public key generated for this bundle; pass it to `verify`. |
 
@@ -149,7 +154,10 @@ duplicate archive entries and missing required files are rejected too.
 
 Copy `pulse.example.toml` to `pulse.toml` and edit `[output]`, `[probe]`, `[ui]`, and
 `[[targets]]`. Precedence is: built-in defaults < `pulse.toml` < `PULSE_*`
-environment < explicit CLI flags (`demo`/`check` `--format`). Nested paths use
+environment < explicit CLI flags (`demo`/`check` `--format`, detected with
+`Matches.Provided`). The built-in default schema is merged with `pulse.toml` before
+`Config.WithEnv("PULSE_")` overrides every existing leaf; `IntStrict`/`BoolStrict`
+reject malformed values instead of silently falling back. Nested paths use
 `PULSE_` + uppercase segments joined by `__` (single `_` fallback), for example:
 
 ```bash
@@ -184,12 +192,12 @@ $LIN test --no-cache --race .
 
 Coverage groups in `src/pulse_test.lin`:
 
-1. `TestDemoEndToEndAll12GroveModules` — full `BuildApp().RunArgsWith` demo, terminal box/table, 960×480 PNG decode, escaped report, signed tar.gz verify.
+1. `TestDemoEndToEndAll12GroveModules` — full `BuildApp().RunArgsWithOut` demo, terminal box/table, 960×480 PNG decode, inline SVG/favicon report, escaped report, embedded PNG byte-identical to `status-card.png`, signed tar.gz verify.
 2. `TestDemoZipFormatAndTamperDetection` — `.zip` bundle plus 1-byte `report.html` and `manifest.sig` tamper rejection.
-3. `TestHtmlAuditExtractsSeoAndEscapesXssInReport` — SEO extraction and XSS-safe report escaping.
-4. `TestConfigPrecedenceTomlAndPulseEnvOverrides` — TOML vs `PULSE_*` env precedence and invalid config mapping.
-5. `TestTerminalDashboardNoColorAndCjkAlignment` — `NO_COLOR=1` no ANSI and CJK panel border alignment.
-6. `TestCardRender960x480ZeroCopyCanvas` — 0 targets, normal, all-failed, extreme latency safely render 960×480 PNGs.
+3. `TestHtmlAuditExtractsSeoAndEscapesXssInReport` — RCDATA raw `<script>` title fixture, SEO extraction, and XSS-safe report escaping.
+4. `TestConfigPrecedenceTomlAndPulseEnvOverrides` — TOML vs `PULSE_*` env precedence, strict `IntStrict`/`BoolStrict` invalid config mapping.
+5. `TestTerminalDashboardNoColorAndCjkAlignment` — `NO_COLOR=1` no ANSI and CJK panel/table alignment.
+6. `TestCardRender960x480ZeroCopyCanvas` — 0 targets, normal, all-failed, extreme latency safely render 960×480 PNGs; verifies official blue-cyan top-bar gradient, amber `WARN` badge, green semantic dot, and blue official logo pixels.
 7. `TestSealSubcommandAeadRoundTripAndVerifyCliExitCodes` — AEAD round-trip/tamper and `verify` exit codes 0/1/2.
 8. `TestSnapshotReportSummaryStability` — fixed timestamp/metrics deterministic report summary via `gt.AssertSnapshot`.
 9. `TestEnvOutputFormatZipProducesZipBundle` — `PULSE_OUTPUT__FORMAT=zip` without `--format` writes and verifies `pulse-bundle.zip`; explicit `--format targz` overrides env.
@@ -197,16 +205,16 @@ Coverage groups in `src/pulse_test.lin`:
 
 ## Known Notes & Friction
 
-- `grove 0.2.1` has no text/font drawing in `grove.img`, so the status card carries
-  visual hierarchy without text labels; readable details live in the terminal
-  dashboard and HTML report.
-- Real friction encountered while building this showcase is recorded in
-  [`FRICTION_LOG.md`](FRICTION_LOG.md) (7 cross-module items with `grove 0.3.0`
-  suggestions).
-- Lin compiler/toolchain issue discovered while testing (`@Test` with an aliased
-  `stdtest.Test` type only discovered when also importing `std.testing`) is
-  recorded in the workspace `LIN_ISSUES.md` as `ISSUE-045` with a preserved-signature
-  workaround.
-- `lin.lock` is committed for the local path dependency to `../../grove`; the
-  `lin.toml` dependency will switch to the indexed package once registered.
+- All 7 cross-module friction items from the original build are resolved against the
+  `grove 0.3.0`-quality APIs (`cli.RunArgsWithOut`/`Matches.Provided`, `config.*Strict`,
+  `img.DrawAsciiText`/TrueType, `html` RCDATA, `crypto` hex helpers,
+  `archive.ParseFormat`/`Name`, `testing.LoopbackServer`, `tmpl.Value.FromMap/FromStrMap/FromList`);
+  see [`FRICTION_LOG.md`](FRICTION_LOG.md) for the 7/7 resolution ledger and remaining
+  grove-level suggestions.
+- `ISSUE-045` (aliased `stdtest.Test` discovery) was fixed in Lin `0.20.0`; the showcase
+  now imports only `import std.testing as stdtest` and all 10 tests are discovered and pass
+  (both normal and `--race`) with no duplicate-import workaround.
+- `lin.lock` is committed for the local path dependency to `../../grove` (18 registry
+  packages, including `font` and `router`, no `zip`); `lin.toml` will switch to the indexed
+  package once `grove 0.3.0` is registered.
 - License: Apache-2.0 (see `LICENSE`).

@@ -3,10 +3,10 @@
 import grove.datetime
 import grove.err
 import grove.html
-import grove.http
+import grove.http as gh
 import grove.limits
+import grove.testing as gt
 import std.json
-import std.net
 import std.strings
 import std.time
 
@@ -48,40 +48,46 @@ pub fun SpanMillisBetween(start: datetime.DateTime, end: datetime.DateTime) -> I
 	datetime.Span.Between(start, end).AsMillis()
 }
 
-fun BuildHttpClient(cfg: LimitsConfig) -> http.Client ! err.GroveError {
-	var opts = http.ClientOptions.Default()
+fun BuildHttpClient(cfg: LimitsConfig) -> gh.Client ! err.GroveError {
+	var opts = gh.ClientOptions.Default()
 	opts.userAgent = "grove-pulse/0.1.0"
 	opts.connectTimeoutMs = cfg.timeoutMs
 	opts.ioTimeoutMs = cfg.timeoutMs
 	opts.maxResponseBytes = cfg.maxBodyBytes
 	opts.maxRedirects = cfg.maxRedirects
-	http.Client.New(opts)
+	gh.Client.New(opts)
 }
 
-/// One-line GET helper over `grove.http.GetText`.
+/// One-line GET helper over `grove.gh.GetText`.
 pub fun GetTextDefault(url: String) -> String ! err.GroveError {
-	http.GetText(url)
+	gh.GetText(url)
 }
 
-/// One-line JSON GET helper over `grove.http.GetJson`.
+/// One-line JSON GET helper over `grove.gh.GetJson`.
 pub fun GetJsonDefault(url: String) -> json.JsonValue ! err.GroveError {
-	http.GetJson(url)
+	gh.GetJson(url)
 }
 
 fun JsonFieldString(j: json.JsonValue, key: String) -> String {
-	match *j.Get(key) {
-		.Str(s) => s
-		.Int(n) => n.ToString()
-		.Bool(b) => if b { "true" } else { "false" }
-		_ => ""
+	match j.Get(key) {
+		.Some(v) => match v {
+			.Str(s) => s
+			.Int(n) => n.ToString()
+			.Bool(b) => if b { "true" } else { "false" }
+			_ => ""
+		}
+		.None => ""
 	}
 }
 
 fun JsonFieldBool(j: json.JsonValue, key: String) -> Bool {
-	match *j.Get(key) {
-		.Bool(b) => b
-		.Int(n) => n != 0
-		_ => false
+	match j.Get(key) {
+		.Some(v) => match v {
+			.Bool(b) => b
+			.Int(n) => n != 0
+			_ => false
+		}
+		.None => false
 	}
 }
 
@@ -94,7 +100,7 @@ fun ProbeLatency(start: datetime.DateTime) -> I64 {
 	}
 }
 
-fun ProbeHtmlResult(target: Target, resp: http.Response, latencyMs: I64, lim: limits.Limits) -> ProbeResult {
+fun ProbeHtmlResult(target: Target, resp: gh.Response, latencyMs: I64, lim: limits.Limits) -> ProbeResult {
 	var result = ProbeResult{
 		name: target.name
 		url: target.url
@@ -148,7 +154,7 @@ fun ProbeHtmlResult(target: Target, resp: http.Response, latencyMs: I64, lim: li
 	result
 }
 
-fun ProbeJsonResult(target: Target, resp: http.Response, latencyMs: I64) -> ProbeResult {
+fun ProbeJsonResult(target: Target, resp: gh.Response, latencyMs: I64) -> ProbeResult {
 	var result = ProbeResult{
 		name: target.name
 		url: target.url
@@ -157,7 +163,13 @@ fun ProbeJsonResult(target: Target, resp: http.Response, latencyMs: I64) -> Prob
 		status: resp.status
 		latencyMs: latencyMs
 	}
-	let j = *json.JsonValue.Parse(resp.Text())
+	let j = match json.JsonValue.Parse(resp.Text()) {
+		.Ok(v) => v
+		.Err(e) => {
+			result.error = "invalid health JSON: " + e.ToString()
+			return result
+		}
+	}
 	let service = JsonFieldString(j, "service")
 	let version = JsonFieldString(j, "version")
 	let okFlag = JsonFieldBool(j, "ok")
@@ -173,7 +185,7 @@ fun ProbeJsonResult(target: Target, resp: http.Response, latencyMs: I64) -> Prob
 	result
 }
 
-fun ProbeOne(client: http.Client, target: Target, cfg: LimitsConfig) -> ProbeResult {
+fun ProbeOne(client: gh.Client, target: Target, cfg: LimitsConfig) -> ProbeResult {
 	let start = datetime.DateTime.NowUtc()
 	let req = client.Request("GET", target.url).Header("User-Agent", "grove-pulse/0.1.0").Header("Accept", "*/*").TimeoutMs(cfg.timeoutMs)
 	let respRes = req.Send()
@@ -227,12 +239,23 @@ pub fun DemoTargets(baseUrl: String) -> List[Target] {
 	targets
 }
 
-/// A running loopback mock server plus its completion task.
+/// A running loopback mock server powered by `grove.testing.LoopbackServer`.
 pub struct MockServer {
 	pub port: I64
 	pub baseUrl: String
-	pub expected: I64
-	pub task: Task[I64]
+	server: gt.LoopbackServer
+}
+
+def MockServer {
+	/// Returns the number of HTTP requests served since startup.
+	pub fun RequestCount(self) -> I64 {
+		self.server.RequestCount()
+	}
+
+	/// Deterministically stops the loopback server and joins its accept loop.
+	pub fun Close(self) {
+		self.server.Close()
+	}
 }
 
 const MOCK_HOME_HTML: String = "<!DOCTYPE html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>Grove Pulse &lt;script&gt;alert(1)&lt;/script&gt;</title><meta name=\"description\" content=\"Grove Pulse 健康巡检模拟首页 / bilingual mock home\"><script>alert(1)</script></head><body><h1>Grove Pulse 健康巡检</h1><p>Pure-Lin mock landing page with English &amp; 中文 labels.</p><a href=\"/docs\">文档 Docs</a><a href=\"/api/health\">健康接口 Health API</a><a href=\"https://example.invalid/status\">状态页 Status</a></body></html>\n"
@@ -241,94 +264,62 @@ const MOCK_HEALTH_JSON: String = "{\"service\":\"grove-api\",\"ok\":true,\"versi
 
 const MOCK_DEGRADED_BODY: String = "service degraded: upstream dependency unavailable\n"
 
-fun MockResponse(status: I64, reason: String, contentType: String, body: String) -> String {
-	"HTTP/1.1 " + status.ToString() + " " + reason + "\r\nContent-Type: " + contentType + "\r\nContent-Length: " + body.Len().ToString() + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n" + body
+fun MockNoStoreHeaders() -> Map[String, String] {
+	let headers: Map[String, String] = ["Cache-Control": "no-store"]
+	headers
 }
 
-fun MockHandleConnection(stream: net.TcpStream) {
-	var conn = stream
-	defer {
-		conn.Close()
-	}
-	conn.SetReadTimeoutMs(4000)
-	conn.SetWriteTimeoutMs(4000)
-	var raw = ""
-	for raw.Len() < 16384 && !raw.Contains("\r\n\r\n") {
-		match conn.Recv(4096) {
-			.Ok(part) => {
-				if part.Len() == 0 { break }
-				raw += part
-			}
-			.Err(_) => {
-				return
-			}
+fun MockRoute(req: gt.MockRequest) -> gt.MockResponse {
+	var path = req.path
+	match path.IndexOf("?") {
+		.Some(idx) => {
+			path = path.Slice(0, idx)
 		}
+		.None => .()
 	}
-	if raw.Len() == 0 { return }
-	let lines = raw.Split("\r\n")
-	if lines.Len() == 0 { return }
-	let parts = lines[0].Split(" ")
-	if parts.Len() < 2 { return }
-	var path = parts[1]
-	let q = path.IndexOf("?")
-	if q >= 0 {
-		path = path.Slice(0, q)
-	}
-	var wire = ""
 	if path == "/" {
 		time.SleepMillis(12)
-		wire = MockResponse(200, "OK", "text/html; charset=utf-8", MOCK_HOME_HTML)
-	} else if path == "/api/health" {
+		return gt.MockResponse{
+			status: 200
+			contentType: "text/html; charset=utf-8"
+			headers: MockNoStoreHeaders()
+			body: MOCK_HOME_HTML
+		}
+	}
+	if path == "/api/health" {
 		time.SleepMillis(4)
-		wire = MockResponse(200, "OK", "application/json; charset=utf-8", MOCK_HEALTH_JSON)
-	} else if path == "/degraded" {
+		return gt.MockResponse{
+			status: 200
+			contentType: "application/json; charset=utf-8"
+			headers: MockNoStoreHeaders()
+			body: MOCK_HEALTH_JSON
+		}
+	}
+	if path == "/degraded" {
 		time.SleepMillis(20)
-		wire = MockResponse(503, "Service Unavailable", "text/plain; charset=utf-8", MOCK_DEGRADED_BODY)
-	} else {
-		wire = MockResponse(404, "Not Found", "text/plain; charset=utf-8", "not found\n")
+		return gt.MockResponse{
+			status: 503
+			contentType: "text/plain; charset=utf-8"
+			headers: MockNoStoreHeaders()
+			body: MOCK_DEGRADED_BODY
+		}
 	}
-	match conn.SendAll(wire) {
-		.Ok(_) => .()
-		.Err(_) => .()
+	gt.MockResponse{
+		status: 404
+		contentType: "text/plain; charset=utf-8"
+		headers: MockNoStoreHeaders()
+		body: "not found\n"
 	}
 }
 
-fun MockServeLoop(listener: net.TcpListener, expected: I64) -> I64 {
-	var l = listener
-	defer {
-		l.Close()
-	}
-	var served: I64 = 0
-	for served < expected {
-		match l.Accept() {
-			.Ok(conn) => {
-				MockHandleConnection(conn)
-				served += 1
-			}
-			.Err(_) => {
-				break
-			}
+/// Starts the built-in loopback mock HTTP server on an ephemeral `127.0.0.1:0` port
+/// using the official `grove.testing.LoopbackServer` fixture.
+pub fun StartMockServer() -> MockServer ! err.GroveError {
+	let server = match gt.LoopbackServer.Start((req: gt.MockRequest) => MockRoute(req)) {
+		.Ok(s) => s
+		.Err(e) => {
+			return .Err(err.GroveError.New(.Network, "pulse.mock.listen", "mock server listen failed: " + e.ToString()))
 		}
 	}
-	served
-}
-
-/// Starts the built-in loopback mock HTTP server on an ephemeral `127.0.0.1:0` port.
-/// The returned task serves exactly `expectedRequests` connections and then closes
-/// the listener cleanly; callers join it before writing artifacts.
-pub fun StartMockServer(expectedRequests: I64) -> MockServer ! err.GroveError {
-	let listener = match net.TcpListener.Listen("127.0.0.1", 0) {
-		.Ok(l) => l
-		.Err(msg) => {
-			return .Err(err.GroveError.New(.Network, "pulse.mock.listen", "mock server listen failed: " + msg))
-		}
-	}
-	let port = listener.Port()
-	let task = spawn { MockServeLoop(listener, expectedRequests) }
-	.Ok(MockServer{
-		port: port
-		baseUrl: "http://127.0.0.1:" + port.ToString()
-		expected: expectedRequests
-		task: task
-	})
+	.Ok(MockServer{ port: server.Port(); baseUrl: server.BaseUrl(); server: server })
 }

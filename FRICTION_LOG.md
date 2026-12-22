@@ -1,127 +1,131 @@
-# grove-pulse Dogfood Friction Log
+# grove-pulse Dogfood Friction Log — 7/7 Resolved
 
 Real cross-module friction encountered while building `showcase/grove-pulse` against
-`grove 0.2.1` on the official isolated `Lin 0.19.4` toolchain. Every entry below was
-hit in actual source or tests; nothing is speculative. Suggestions target `grove 0.3.0`.
+`grove 0.2.1` on the isolated `Lin 0.19.4` toolchain, and how the **`grove 0.3.0`-quality**
+APIs on `Lin 0.20.2` resolve every entry. Each original friction below was hit in real
+source or tests during the initial build; resolutions are verified by the showcase
+source, tests, and smoke artifacts. Status: **7/7 resolved**.
 
 ---
 
-## 1. `grove.cli` + `io.Writer` injection: `RunArgsWith` does not hand the writer to the handler
+## 1. `grove.cli` + `io.Writer` injection — RESOLVED
 
-- **Where**: `grove.cli.App.RunArgsWith` / `grove.testing` command-output assertions.
-- **What hurt in real code**: `RunArgsWith(argv, var out, handler)` writes parser
-  errors, help, and version to `out`, but `handler(matches)` receives no writer.
-  Command output therefore cannot reach `out` directly. In `pulse_test.lin` we had to
-  allocate a heap-boxed `PulseTestBox` (`box PulseTestBox`) shared by an `io.Writer`
-  adapter and a local writer inside a closure, then call `HandleWithWriter(m, var w)`
-  so `RunArgsWith`'s own errors and our dashboard go to the same captured sink.
-  Production `Main` uses a separate `os.Stdout` branch (`HandleMatches`).
-- **Suggestion for 0.3.0**: Add an overload such as
-  `RunArgsWithOut[W](argv, var out, handler: (Matches, var W) -> I64 ! GroveError)`
-  (or pass the configured writer to the existing handler) so commands never need a
-  global sink or a test-only heap box to share output with the runner.
+- **Original friction**: `RunArgsWith(argv, var out, handler)` wrote parser errors, help,
+  and version to `out`, but `handler(matches)` received no writer. The showcase needed a
+  heap-boxed `PulseTestBox` shared by an `io.Writer` adapter and a closure so command
+  output and runner diagnostics reached the same sink.
+- **Resolution in grove 0.3.0 / showcase**:
+  - `grove.cli` now provides `App.RunArgsWithOut(argv, var out, handler: (Matches, var W) -> I64 ! GroveError)`,
+    handing the same injected writer to the handler.
+  - `Matches.Provided(name)` now distinguishes explicit CLI flags from defaults.
+  - `src/pulse_test.lin` uses `RunArgsWithOut` with a single `PulseCapture` writer and
+    `DispatchWith` checks `m.Provided("format")` for `CLI > env > config > default`
+    precedence. The heap-boxed `PulseTestBox` / dual-writer closure is gone.
+- **Remaining grove-level suggestion**: none; the new runner overload covers the shared-sink
+  pattern without a global writer.
 
-## 2. `grove.config` + `grove.cli`: env-key enumeration and silent typed fallbacks
+## 2. `grove.config` + `grove.cli` — RESOLVED
 
-- **Where**: `grove.config.WithEnvKeys` / `StrOr` / `IntOr` / `BoolOr` and CLI precedence.
-- **What hurt in real code**: `WithEnvKeys("PULSE_", dottedPaths)` requires the app to
-  hard-code every dotted config path (`output.title`, `probe.timeout_ms`, ...). There
-  is no way to enumerate the process environment (`std.os` has no `Environ()`), so
-  adding a field means editing the path list in two places. More subtly, `IntOr` and
-  `BoolOr` silently return the fallback when an env override has the wrong type:
-  `PULSE_PROBE__TIMEOUT_MS=oops` produced the default timeout instead of an error until
-  we added `EnsureIntIfPresent`/`EnsureBoolIfPresent` helpers that call `cfg.Int`/
-  `cfg.Bool` first and wrap failures as `.InvalidConfig`. CLI flags also always carry
-  their default string, so there is no built-in "flag was not provided" signal to let
-  `output.format` from config/env act as a default. The showcase resolves this at the
-  app layer: `demo`/`check` `--format` now defaults to `""`, and `RunDemo`/`RunCheck`
-  fall back to `cfg.format` when the raw flag is empty, yielding CLI > env >
-  `pulse.toml` > `targz` (with lowercase normalization and validation); a grove-level
-  "was this flag explicitly provided" signal would still make this cleaner.
-- **Suggestion for 0.3.0**: Provide `Config.WithEnvPrefix(prefix)` backed by an
-  environment snapshot, typed accessors that distinguish missing vs invalid
-  (e.g. `IntStrict` returning `.InvalidConfig`), and expose whether a CLI flag was
-  explicitly provided (`Matches.Provided(name)`) so config/flag precedence is one line.
+- **Original friction**: `WithEnvKeys("PULSE_", dottedPaths)` required hard-coding every
+  dotted config path, and `IntOr`/`BoolOr` silently returned their fallback when an env
+  override had the wrong type (`PULSE_PROBE__TIMEOUT_MS=oops`); CLI flags also had no
+  "explicitly provided" signal.
+- **Resolution in grove 0.3.0 / showcase**:
+  - `Config.IntStrict` / `BoolStrict` (and `FloatStrict` for future float keys) return
+    `?T ! GroveError` and map malformed present values to `.InvalidConfig` instead of
+    falling back silently.
+  - `Matches.Provided("format")` drives explicit CLI format precedence.
+  - `src/cfg.lin` now merges `pulse.toml` over one built-in `DEFAULT_PULSE_TOML` schema and
+    applies all `PULSE_*` process overrides through `Config.WithEnv("PULSE_")`, removing
+    the duplicated hard-coded path list (`PulseEnvPaths`) and the `Ensure*IfPresent`
+    wrappers. Invalid TOML/env values still fail with `.InvalidConfig` in tests.
+  - `ParseConfigText(src, envMap)` keeps using `WithEnvMap` for map-based tests.
+- **Remaining grove-level suggestion**: `Config.WithEnv` still overrides only existing leaf
+  paths because `std.os` has no environment enumeration; the showcase resolves this by
+  materializing the default schema first. If `std.os` later exposes an env snapshot,
+  `WithEnv` could also infer keys absent from the schema.
 
-## 3. `grove.img` + `grove.cli` / `grove.report`: no text or glyph drawing in `img`
+## 3. `grove.img` + `grove.cli` / `grove.report` text rendering — RESOLVED
 
-- **Where**: `grove.img.Canvas` 960x480 card vs status labels/numbers.
-- **What hurt in real code**: `grove 0.2.1` intentionally ships no font dependency and
-  no `LoadFont`/`MeasureText`/`DrawText`. The generated `status-card.png` can only
-  paint shapes (gradient, KPI bars, pulse chart, endpoint bars, badge geometry); it
-  cannot include the card title, KPI numbers, latency values or endpoint names. All
-  readable information had to move into the terminal dashboard and `report.html`, and
-  the card uses color/position only. We also could not label axes or chart ticks.
-- **Suggestion for 0.3.0**: Ship a small built-in vector/bitmap glyph layer (or a
-  `grove.img` text trait decoupled from `font`) with `DrawText`/`MeasureText` and a
-  default embedded ASCII+digits palette; even a 5x7 bitmap font would let status cards
-  and charts carry real labels without forcing a heavy font dependency on every user.
+- **Original friction**: `grove.img` had no font/text layer, so the 960x480 card could paint
+  shapes only — no title, KPI values, latency numbers, or endpoint labels.
+- **Resolution in grove 0.3.0 / showcase**:
+  - `grove.img` now ships a zero-dependency 5x7 ASCII bitmap layer
+    (`Canvas.DrawAsciiText` / `MeasureAsciiText`) and optional TrueType rendering through
+    `font` (`img.LoadFont` / `LoadFontBytes` / `MeasureText` / `Canvas.DrawText`) with
+    smooth Alpha-coverage anti-aliasing.
+  - `src/card.lin` renders a dark modern 960x480 card with the official Lin blue-cyan
+    palette (`#29A8FF` -> `#007ACC`, `#005A9E`), gradient top bar, rounded KPI blocks,
+    semantic green/amber/red status dots and `UP`/`WARN`/`DOWN` badges, crisp ASCII title,
+    KPI numbers, latency values, endpoint labels, and a Canvas-drawn scaled official
+    `L` logo + `Powered by Lin & Grove` corner badge. The default smoke has no external
+    font-file dependency; TrueType remains available when a font is supplied.
+- **Remaining grove-level suggestion**: none for the default zero-dependency path.
 
-## 4. `grove.html` + `grove.tmpl`: `<title>` is not treated as RCDATA, complicates XSS fixtures
+## 4. `grove.html` + `grove.tmpl` `<title>` RCDATA — RESOLVED
 
-- **Where**: `grove.html.ParseWith` (`IsRawTextTag` only covers `script`/`style`) and
-  the report escaping test.
-- **What hurt in real code**: The spec-style fixture
-  `<title>A & <script>x</script></title>` does not yield `Document.Title() ==
-  "A & <script>x</script>"`; the tolerant parser sees `<script>` as a child element of
-  `<title>`, so the extracted title loses the script markup and the test cannot place
-  the XSS payload in the title via raw `<script>`. We had to entity-encode the
-  fixture (`<title>A &amp; &lt;script&gt;x&lt;/script&gt;</title>`); the parser
-  unescapes text, so `Document.Title()` still returns the dangerous decoded string
-  `A & <script>x</script>`, which `grove.tmpl` then escapes to
-  `A &amp; &lt;script&gt;x&lt;/script&gt;`. This works, but real-world malformed pages
-  with a literal `<script>` in `<title>` will not round-trip as RCDATA.
-- **Suggestion for 0.3.0**: Handle `title`/`textarea` as RCDATA in the parser (decode
-  entities, do not parse child tags), and document the tolerant-parser differences in
-  `llms.txt` so XSS test fixtures are unambiguous.
+- **Original friction**: `<title>` was not treated as RCDATA; `<title>A & <script>x</script></title>`
+  parsed `<script>` as a child element, so the XSS fixture had to entity-encode the title.
+- **Resolution in grove 0.3.0 / showcase**:
+  - `grove.html` parses `title` and `textarea` as RCDATA (no child tags; entities decode),
+    closing only on the matching end tag.
+  - `TestHtmlAuditExtractsSeoAndEscapesXssInReport` now uses the raw markup fixture
+    `<title>A &amp; <script>x</script></title>`, asserts `Document.Title()` is
+    `A & <script>x</script>`, and verifies the template still escapes it to
+    `A &amp; &lt;script&gt;x&lt;/script&gt;` with no raw `<script>` in `report.html`.
+- **Remaining grove-level suggestion**: none; tolerant-parser behavior is covered by
+  `grove`'s RCDATA boundary tests.
 
-## 5. `grove.crypto` + `grove.archive`: raw-byte key/signature APIs and missing format names
+## 5. `grove.crypto` + `grove.archive` hex helpers and format names — RESOLVED
 
-- **Where**: `grove.crypto.GenerateSigningKey`/`Sign`/`Verify` +
-  `grove.archive.ArchiveFormat` and `UnpackBytes`.
-- **What hurt in real code**: Ed25519 APIs speak `List[U8]` (32-byte public key,
-  64-byte signature) while `manifest.sig` and `--pubkey` are 128/64-char lowercase
-  hex. `grove.crypto` exports no signing-key hex helper or strict hex decoder, so
-  `bundle.lin` had to implement `PulseHexEncode` / `PulseHexDecodeStrict` with exact
-  length and lowercase-only validation, then use `ConstantTimeEqual` on re-computed
-  digests. Likewise `archive.ArchiveFormat` has no `Name()`/`FromName()`, so the CLI's
-  `targz|zip` strings need a manual mapping, and `VerifyBundle` must wrap every
-  `archive.UnpackBytes` failure (parse/unsupported/etc.) into `.InvalidInput` to keep
-  the "any tamper -> InvalidInput" contract.
-- **Suggestion for 0.3.0**: Add hex/encode helpers on crypto key/signature types
-  (`SigningKey.PublicKeyHex`, `SignHex`, `VerifyHex`, strict `HexDecode`) and
-  `ArchiveFormat.Name()`/`ParseArchiveFormat(name)`. Consider a `VerifyBundle`-style
-  error-mapping option or consistent `.InvalidInput` for extraction parses.
+- **Original friction**: Ed25519 APIs spoke raw bytes while `manifest.sig` and `--pubkey`
+  are lowercase hex, forcing hand-written `PulseHexEncode` / `PulseHexDecodeStrict` helpers;
+  `ArchiveFormat` had no `Name()` / `ParseFormat()`, so `targz|zip` was manually mapped.
+- **Resolution in grove 0.3.0 / showcase**:
+  - `grove.crypto` now provides `HexEncode` / `HexDecode` / `SignHex` / `VerifyHex` and
+    `SigningKey.PublicKeyHex()`.
+  - `grove.archive` now provides `ArchiveFormat.Name()` and `archive.ParseFormat(name)`
+    (accepts `targz`, `tar.gz`, `tgz`, `zip`, `tar`, `gz` with case-insensitive matching).
+  - `src/bundle.lin` uses `crypto.SignHex`, `PublicKeyHex`, `crypto.HexEncode`,
+    `crypto.HexDecode`, and `crypto.VerifyHex`; the only remaining app helper is a small
+    `PulseDecodeHexExact` wrapper that calls `crypto.HexDecode` and enforces exact byte
+    length + canonical lowercase for the 32-byte AEAD key. `src/cfg.lin` and `src/main.lin`
+    use `archive.ParseFormat` / `fmt.Name()` instead of manual `targz|zip` branching;
+    `VerifyBundle` still maps every archive/tamper failure to `.InvalidInput` at the app
+    boundary.
+- **Remaining grove-level suggestion**: none blocking. A future grove-level
+  `VerifyBundle`-style helper could standardize extraction error mapping, but the
+  showcase's single wrapper is already deterministic.
 
-## 6. `grove.http` + `grove.testing`: no loopback server / mock fixture
+## 6. `grove.http` + `grove.testing` loopback server — RESOLVED
 
-- **Where**: demo loopback mock and HTTP tests.
-- **What hurt in real code**: `grove.http` is client-only; to run an offline demo with
-  3 routes (`/`, `/api/health`, `/degraded`) we used `std.net.TcpListener` directly
-  and hand-wrote HTTP/1.1 wire responses (`Content-Length`, `Connection: close`,
-  reason phrases), request-line parsing and route dispatch. `TcpListener.Accept` has
-  no timeout and no cancellable close from another coroutine, so clean shutdown is
-  coupled to a fixed request count; any early client error leaves the accept task
-  blocked. Tests then had to reason about exact request counts (5 = 3 probes + 2
-  one-liner preflight calls). No `grove.http` server or `grove.testing` loopback
-  fixture exists to share this plumbing.
-- **Suggestion for 0.3.0**: Add a tiny `grove.http.Server` (or
-  `grove.testing.LoopbackServer(handler)`) built on `std.net` with route handler,
-  bounded body read, and a stop/join primitive, and optionally a small
-  `grove.http` mock fixture for `grove.testing`.
+- **Original friction**: the offline demo hand-wrote a `std.net.TcpListener` HTTP/1.1 mock
+  (reason phrases, `Content-Length`, request parsing, fixed request counts) with no
+  cancellable accept loop.
+- **Resolution in grove 0.3.0 / showcase**:
+  - `grove.testing` now provides `LoopbackServer.Start(handler)` built on the official
+    `std.http.Server` handle, with `BaseUrl()`, `Port()`, `RequestCount()`, and an
+    idempotent `Close()` that unblocks accept loops well under 500 ms.
+  - `src/probe.lin` replaces all raw TCP/HTTP wire code with `LoopbackServer`; `MockRoute`
+    handles `/`, `/api/health`, `/degraded`, and 404 via `MockRequest` -> `MockResponse`.
+    `src/main.lin` closes the server after probing and verifies `RequestCount()` matches the
+    expected 3 probes + 2 preflight requests.
+- **Remaining grove-level suggestion**: none; `grove.testing.LoopbackServer` covers the
+  demo/test fixture, and `grove.web` covers production server apps in 0.3.0.
 
-## 7. `grove.tmpl` + report model: manually boxing every record field
+## 7. `grove.tmpl` value boxing and helpers — RESOLVED
 
-- **Where**: `grove.tmpl.Context.WithList` / `Value.Obj` and `report.lin`.
-- **What hurt in real code**: `Context.WithList` takes `List[tmpl.Value]`, and each
-  table row must be a `tmpl.Value.Obj(Map[String, ^tmpl.Value])`; there is no helper
-  to convert an app record/struct or a `Map[String, String]` into a template value.
-  `ReportTargetValue` therefore manually boxes 16 fields (`box tmpl.Value.Str(...)`,
-  `box tmpl.Value.Int(...)`, `box tmpl.Value.Bool(...)`), and changing a struct field
-  means updating both the model and the boxing function. Map iteration is also not
-  supported by templates, so every collection must be normalized into an array of
-  object values by hand.
-- **Suggestion for 0.3.0**: Add convenience constructors such as
-  `Value.FromStrMap(map)`, `Value.FromMap(map)`/`Value.FromList`, and
-  `Context.WithRecords(key, records)` or a documented `ToValue` trait, plus map
-  key/value iteration (or a `keys`/`entries` filter) in templates.
+- **Original friction**: `Context.WithList` took `List[tmpl.Value]`, and each report row
+  manually boxed 16 fields into `Map[String, ^tmpl.Value]`; there were no constructors to
+  convert maps/lists into template values.
+- **Resolution in grove 0.3.0 / showcase**:
+  - `grove.tmpl` now provides `Value.FromStrMap(map)`, `Value.FromMap(map)` and
+    `Value.FromList(list)`.
+  - `src/report.lin` builds each endpoint row with `Value.FromMap` (typed bool/int/string
+    fields), nests the SEO strings via `Value.FromStrMap` (title/meta/h1/links), and passes
+    the rows with `Value.FromList`; manual `box tmpl.Value.*` calls are eliminated. The
+    report now also embeds an inline official 19-line Lin SVG badge, a
+    `data:image/svg+xml` favicon, modern inline CSS/status badges, and the PNG card data URI.
+- **Remaining grove-level suggestion**: templates still do not iterate maps directly, so
+  collections are normalized with `Value.FromList`; an optional `keys`/`entries` map
+  helper would be a future convenience.

@@ -13,43 +13,27 @@ fun PulseManifestError(message: String) -> err.GroveError {
 	err.GroveError.New(.InvalidInput, "pulse.manifest", message)
 }
 
-fun PulseHexDigit(b: U8) -> I64 {
-	if b >= b'0' && b <= b'9' { return (b - b'0') as I64 }
-	if b >= b'a' && b <= b'f' { return (b - b'a') as I64 + 10 }
-	-1
-}
-
-/// Strictly decodes lowercase hex with an exact expected byte length.
-pub fun PulseHexDecodeStrict(hex: String, expectedBytes: I64) -> List[U8] ! err.GroveError {
+/// Decodes canonical lowercase hex of an exact byte length via `grove.crypto.HexDecode`.
+pub fun PulseDecodeHexExact(hex: String, expectedBytes: I64) -> List[U8] ! err.GroveError {
 	if expectedBytes < 0 {
 		return .Err(err.GroveError.New(.InvalidInput, "pulse.hex", "expected byte length must be >= 0"))
 	}
 	if hex.Len() != expectedBytes * 2 {
 		return .Err(err.GroveError.New(.InvalidInput, "pulse.hex", "expected " + (expectedBytes * 2).ToString() + " lowercase hex chars, got " + hex.Len().ToString()))
 	}
-	let out: List[U8] = []
-	var i: I64 = 0
-	for i < hex.Len() {
-		let hi = PulseHexDigit(hex.ByteAt(i))
-		let lo = PulseHexDigit(hex.ByteAt(i + 1))
-		if hi < 0 || lo < 0 {
-			return .Err(err.GroveError.New(.InvalidInput, "pulse.hex", "invalid or non-lowercase hex character at offset " + i.ToString()))
+	let decoded = match crypto.HexDecode(hex) {
+		.Ok(b) => b
+		.Err(e) => {
+			return .Err(err.GroveError.New(.InvalidInput, "pulse.hex", "invalid hex: " + e.message))
 		}
-		out.Push((hi * 16 + lo) as U8)
-		i += 2
 	}
-	.Ok(out)
-}
-
-/// Encodes bytes as lowercase hexadecimal.
-pub fun PulseHexEncode(bytes: List[U8]) -> String {
-	let digits = "0123456789abcdef"
-	let sb = StringBuilder.New()
-	for b in bytes {
-		sb.AppendByte(digits.ByteAt(b as I64 >> 4 & 15))
-		sb.AppendByte(digits.ByteAt(b as I64 & 15))
+	if decoded.Len() != expectedBytes {
+		return .Err(err.GroveError.New(.InvalidInput, "pulse.hex", "decoded byte length mismatch"))
 	}
-	sb.Build()
+	if crypto.HexEncode(decoded) != hex {
+		return .Err(err.GroveError.New(.InvalidInput, "pulse.hex", "hex must be lowercase canonical form"))
+	}
+	.Ok(decoded)
 }
 
 /// Converts UTF-8 text to its byte list without any FFI.
@@ -70,8 +54,8 @@ pub fun PulseBytesText(bytes: List[U8]) -> String {
 
 fun PulseFormatName(fmt: archive.ArchiveFormat) -> String ! err.GroveError {
 	match fmt {
-		.TarGz => .Ok("targz")
-		.Zip => .Ok("zip")
+		.TarGz => .Ok(fmt.Name())
+		.Zip => .Ok(fmt.Name())
 		_ => .Err(err.GroveError.New(.InvalidInput, "pulse.bundle", "bundle format must be TarGz or Zip"))
 	}
 }
@@ -113,12 +97,10 @@ fun ParseManifestInt(raw: String, field: String) -> I64 ! err.GroveError {
 
 fun IsLowerHex64(s: String) -> Bool {
 	if s.Len() != 64 { return false }
-	var i: I64 = 0
-	for i < s.Len() {
-		if PulseHexDigit(s.ByteAt(i)) < 0 { return false }
-		i += 1
+	match crypto.HexDecode(s) {
+		.Ok(decoded) => decoded.Len() == 32 && crypto.HexEncode(decoded) == s
+		.Err(_) => false
 	}
-	true
 }
 
 /// Parses and validates `manifest.txt` text deterministically.
@@ -186,7 +168,10 @@ pub fun ParseManifest(text: String) -> ManifestData ! err.GroveError {
 			seenAvg = true
 		} else if line.StartsWith("sha256  ") {
 			let rest = line.Slice(8, line.Len())
-			let sep = rest.IndexOf("  ")
+			let sep = match rest.IndexOf("  ") {
+				.Some(idx) => idx
+				.None => -1
+			}
 			if sep <= 0 {
 				return .Err(PulseManifestError("malformed sha256 manifest line"))
 			}
@@ -236,12 +221,11 @@ pub fun BuildBundle(format: archive.ArchiveFormat, data: ReportData, reportHtml:
 	let manifestBytes = PulseUtf8Bytes(manifestText)
 	let manifestSha = crypto.Sha256Text(manifestText)
 	let signing = try crypto.GenerateSigningKey()
-	let sig = try crypto.Sign(signing.seed, manifestBytes)
-	if sig.Len() != 64 {
-		return .Err(err.GroveError.New(.Internal, "pulse.bundle", "unexpected Ed25519 signature length"))
+	let sigHex = try crypto.SignHex(signing.seed, manifestBytes)
+	if sigHex.Len() != 128 {
+		return .Err(err.GroveError.New(.Internal, "pulse.bundle", "unexpected Ed25519 signature hex length"))
 	}
-	let sigHex = PulseHexEncode(sig)
-	let pubKeyHex = PulseHexEncode(signing.publicKey)
+	let pubKeyHex = signing.PublicKeyHex()
 	let entries: List[archive.ArchiveEntry] = [archive.ArchiveEntry{ path: "report.html"; data: reportBytes }, archive.ArchiveEntry{ path: "status-card.png"; data: cardBytes }, archive.ArchiveEntry{ path: "manifest.txt"; data: manifestBytes }, archive.ArchiveEntry{ path: "manifest.sig"; data: PulseUtf8Bytes(sigHex) }]
 	let packed = try archive.PackBytes(entries, format)
 	let manifest = try ParseManifest(manifestText)
@@ -258,11 +242,11 @@ pub fun BuildBundle(format: archive.ArchiveFormat, data: ReportData, reportHtml:
 
 fun VerifyDigestMatches(data: List[U8], expectedHex: String) -> Bool {
 	let actualHex = crypto.Sha256Hex(data)
-	let actual = match PulseHexDecodeStrict(actualHex, 32) {
+	let actual = match PulseDecodeHexExact(actualHex, 32) {
 		.Ok(b) => b
 		.Err(_) => return false
 	}
-	let expected = match PulseHexDecodeStrict(expectedHex, 32) {
+	let expected = match PulseDecodeHexExact(expectedHex, 32) {
 		.Ok(b) => b
 		.Err(_) => return false
 	}
@@ -317,10 +301,8 @@ pub fun VerifyBundle(archiveBytes: List[U8], fmt: archive.ArchiveFormat, pubKeyH
 	if !hasReport || !hasCard || !hasManifest || !hasSig {
 		return .Err(PulseVerifyError("archive is missing required bundle entries"))
 	}
-	let pubKey = try PulseHexDecodeStrict(pubKeyHex, 32)
 	let sigText = PulseBytesText(sigBytes)
-	let sig = try PulseHexDecodeStrict(sigText, 64)
-	if !crypto.Verify(pubKey, manifestBytes, sig) {
+	if !crypto.VerifyHex(pubKeyHex, manifestBytes, sigText) {
 		return .Err(PulseVerifyError("Ed25519 signature verification failed"))
 	}
 	let manifestText = PulseBytesText(manifestBytes)
@@ -352,7 +334,7 @@ pub fun SealText(text: String, keyHex: String) -> SealResult ! err.GroveError {
 	if trimmedKey.Len() == 0 {
 		key = try crypto.GenerateKey()
 	} else {
-		key = try PulseHexDecodeStrict(trimmedKey, 32)
+		key = try PulseDecodeHexExact(trimmedKey, 32)
 	}
 	let token = try crypto.EncryptText(key, text)
 	let plain = try crypto.DecryptText(key, token)
@@ -361,7 +343,7 @@ pub fun SealText(text: String, keyHex: String) -> SealResult ! err.GroveError {
 		return .Err(err.GroveError.New(.Internal, "pulse.seal", "AEAD round-trip mismatch"))
 	}
 	.Ok(SealResult{
-		keyHex: PulseHexEncode(key)
+		keyHex: crypto.HexEncode(key)
 		token: token
 		plaintext: plain
 		roundTripOk: ok

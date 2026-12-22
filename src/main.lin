@@ -20,7 +20,7 @@ fun WritePulse[W](var out: W, text: String) -> Unit ! err.GroveError where W: io
 }
 
 fun WritePulseBytes(pathText: String, data: List[U8]) -> Unit ! err.GroveError {
-	match fs.WriteBytes(pathText, data) {
+	match fs.WriteBytes(pathText, data.AsSlice()) {
 		.Ok(_) => .Ok(.())
 		.Err(e) => .Err(err.GroveError.Wrap(.Io, "pulse.write", "failed to write " + pathText, e.ToString()))
 	}
@@ -43,14 +43,6 @@ fun EnsurePulseDir(dirPath: String) -> Unit ! err.GroveError {
 
 fun JoinPulsePath(dirPath: String, name: String) -> String {
 	path.Path.New(dirPath).Join(name).ToString()
-}
-
-fun ArchiveFormatForName(fmtName: String) -> archive.ArchiveFormat {
-	if fmtName == "zip" {
-		archive.ArchiveFormat.Zip
-	} else {
-		archive.ArchiveFormat.TarGz
-	}
 }
 
 pub struct RunOutcome {
@@ -92,7 +84,7 @@ fun FinalizeOutputs(outDir: String, formatName: String, cfg: PulseConfig, tz: St
 		cardPng: cardPng
 	}
 	let reportHtml = try RenderReport(reportData)
-	let archiveFmt = ArchiveFormatForName(formatName)
+	let archiveFmt = try archive.ParseFormat(formatName)
 	let bundle = try BuildBundle(archiveFmt, reportData, reportHtml)
 	let verification = try VerifyBundle(bundle.bytes, archiveFmt, bundle.pubKeyHex, archive.ExtractOptions.Default())
 	try EnsurePulseDir(outDir)
@@ -149,11 +141,15 @@ fun RunDemo[W](var out: W, outDir: String, rawFormat: String, configPath: String
 	let useColor = cfg.color && cli.ColorEnabled()
 	_ = try ResolveOffset(tz)
 	let expectedRequests: I64 = 5
-	let mock = try StartMockServer(expectedRequests)
+	let mock = try StartMockServer()
+	defer {
+		mock.Close()
+	}
 	let preflight = RunMockPreflight(mock.baseUrl)
 	let targets = DemoTargets(mock.baseUrl)
 	let results = try ProbeTargets(targets, cfg.limits)
-	let served = mock.task.Join()
+	let served = mock.RequestCount()
+	mock.Close()
 	if served != expectedRequests {
 		return .Err(err.GroveError.New(.Internal, "pulse.demo", "mock server served " + served.ToString() + "/" + expectedRequests.ToString() + " expected requests"))
 	}
@@ -332,13 +328,13 @@ fun DispatchWith[W](m: cli.Matches, var out: W, configPath: String, tz: String) 
 	}
 	if cmd == "demo" {
 		let outDir = m.StrOr("out", "out")
-		let formatName = m.StrOr("format", "")
+		let formatName = if m.Provided("format") { try m.Str("format") } else { "" }
 		try RunDemo(var out, outDir, formatName, configPath, tz)
 		return .Ok(0)
 	}
 	if cmd == "check" {
 		let outDir = m.StrOr("out", "out")
-		let formatName = m.StrOr("format", "")
+		let formatName = if m.Provided("format") { try m.Str("format") } else { "" }
 		try RunCheck(var out, outDir, formatName, configPath, tz)
 		return .Ok(0)
 	}

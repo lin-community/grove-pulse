@@ -1,13 +1,18 @@
 # grove-pulse · 纯 Lin Dogfood 旗舰示例
 
 **grove-pulse** 是一个纯 Lin 编写的站点健康巡检、960×480 PNG 状态卡渲染、离线 HTML
-仪表盘报告生成与 Ed25519 签名归档打包工具。它作为旗舰 Dogfood 示例，让全部 **12 个
-`grove` 0.2.1 模块** 都承担真实生产职责——不是拼凑示例、不是单文件巨石，而且内置同进程
-回环模拟站点，演示无需任何外网即可跑通。
+仪表盘报告生成与 Ed25519 签名归档打包工具。它作为旗舰 Dogfood 示例，在 **`Lin 0.20.2`**
+上通过 **`grove 0.3.0`-quality API** 让全部 **12 个核心 `grove` 模块** 都承担真实生产
+职责——不是拼凑示例、不是单文件巨石，而且内置同进程回环模拟站点，演示无需任何外网即可
+跑通。
 
 - 100% 纯 Lin：非测试源码零 `std.ffi`、`@Extern`、`@Link`、`curl`、`stty`、原子自旋锁与
   String 范围切片。
-- 使用官方隔离 Lin `0.19.4` 工具链验证（`lin >=0.19.3`）。
+- 使用官方隔离 Lin `0.20.2` 工具链验证（`lin >=0.20.2`），依赖本地 `../../grove` path
+  依赖（`grove 0.3.0`-quality API；`lin.lock` 已提交，含 `font`/`router` 共 18 个 registry
+  依赖，已移除 `zip`）。
+- 状态卡与 HTML 报告采用 Lin 官方蓝青视觉语言（`#29A8FF → #007ACC` / `#005A9E`），并
+  包含官方 "L" 标识与 favicon。
 - 一条命令即可打印圆角终端仪表盘，并落盘 `status-card.png`、`report.html`、签名归档
   `pulse-bundle.tar.gz` / `.zip` 与 `pubkey.hex`。
 
@@ -15,7 +20,7 @@
 
 ```bash
 # 在 showcase/grove-pulse 目录；按需调整 LIN_HOME 到你的 Lin 工具链根目录
-export LIN_HOME="$(cd ../.. && pwd)/lin/.lin/toolchains/0.19.4"
+export LIN_HOME="$(cd ../.. && pwd)/lin/.lin/toolchains/0.20.2"
 LIN="$LIN_HOME/bin/lin"
 
 $LIN fetch .
@@ -34,23 +39,23 @@ Ed25519 签名、再对自身产物执行 `VerifyBundle`，随后输出终端仪
 
 ```text
 pulse.toml + PULSE_* 环境变量
-        │  grove.config  (LoadOptional / WithEnvKeys / WithEnvMap / 强类型访问)
+        │  grove.config  (LoadOptional / WithEnv / WithEnvMap / IntStrict / BoolStrict)
         ▼
   PulseConfig + LimitsConfig ── grove.err（统一错误模型）+ grove.limits（安全预算）
         │
-        ├── 内置回环模拟服务（std.net TCP，127.0.0.1:0）
+        ├── 内置回环模拟服务（grove.testing.LoopbackServer，127.0.0.1:0）
         │       │  grove.http  （Client.New / Request / TimeoutMs / Send + GetText / GetJson）
-        │       │  grove.html  （ParseWith / Title / SelectOne meta / Select h1 + a[href]）
+        │       │  grove.html  （ParseWith RCDATA / Title / SelectOne meta / Select h1 + a[href]）
         │       │  grove.datetime（NowUtc / Offset.Parse / WithOffset / FormatRfc3339 / Humanize / Span.Between）
         │       ▼
         │   ProbeResult[] ──► Metrics
         │
-        ├── grove.img.Canvas ──► 960×480 status-card.png（原地绘制，零拷贝 IntoImage）
-        ├── grove.tmpl        ──► report.html（CompileWith + 不可变 Context.With*，自动转义）
-        ├── grove.archive     ──► tar.gz / zip（PackBytes / UnpackBytes / ListEntries / ExtractOptions.Default）
-        ├── grove.crypto      ──► 清单 SHA-256 + Ed25519 签名 + AEAD seal（ConstantTimeEqual）
-        ├── grove.testing     ──► 10 组端到端与对抗测试（Eq/Ne/Contains/StartsWith/ErrKind/Ok/TempWorkspace/AssertSnapshot）
-        └── grove.cli         ──► App / 5 个子命令 + 圆角终端仪表盘（Panel/KeyValue/Divider/RenderTable/语义色）
+        ├── grove.img.Canvas ──► 960×480 status-card.png（官方配色 + DrawAsciiText + Logo，零拷贝 IntoImage）
+        ├── grove.tmpl        ──► report.html（CompileWith + Value.FromMap/FromStrMap/FromList + 内联 SVG + 自动转义）
+        ├── grove.archive     ──► tar.gz / zip（ParseFormat / ArchiveFormat.Name / PackBytes / UnpackBytes / ListEntries）
+        ├── grove.crypto      ──► 清单 SHA-256 + Ed25519 SignHex/VerifyHex/PublicKeyHex + AEAD seal（ConstantTimeEqual）
+        ├── grove.testing     ──► 10 组端到端与对抗测试 + LoopbackServer（Eq/Ne/Contains/ErrKind/Ok/TempWorkspace/AssertSnapshot）
+        └── grove.cli         ──► App / 5 个子命令 + 圆角终端仪表盘（RunArgsWithOut / Matches.Provided / Panel / RenderTable）
 ```
 
 ## 12 模块职责矩阵
@@ -59,16 +64,16 @@ pulse.toml + PULSE_* 环境变量
 | :--- | :--- | :--- |
 | `grove.err` | 全应用统一错误模型；验签/篡改统一返回 `.InvalidInput` | `GroveError`, `GroveErrorKind`, `New`, `Wrap`, `ToString` |
 | `grove.limits` | 巡检预算校验、`verify` 限流读取归档、图像解码限制 | `Limits.Default`, `Limits.Validate`, `ReadFileBounded` |
-| `grove.config` | 加载 `pulse.toml` + `PULSE_*` 环境覆盖并严格校验类型 | `Config.LoadOptional`, `Config.Parse`, `WithEnvMap`, `WithEnvKeys`, `StrOr`/`IntOr`/`BoolOr`, `Int`/`Bool` |
-| `grove.cli` | 声明式 CLI 应用、5 个子命令与终端仪表盘 | `App.New`, `Subcommand`, `Flag`, `Arg`, `RunArgsWith`, `Run`, `Panel`, `PanelWith`, `KeyValue`, `Divider`, `RenderTable`, `Success`/`Warn`/`Error`/`Info`/`Muted`/`Bold`, `ColorEnabled`, `NewBar` |
+| `grove.config` | 默认 schema + `pulse.toml` + `PULSE_*` 环境覆盖并严格校验类型 | `Config.LoadOptional`, `Config.Parse`, `WithEnv`, `WithEnvMap`, `StrOr`, `IntStrict`/`BoolStrict`, `Has`, `Get` |
+| `grove.cli` | 声明式 CLI 应用、5 个子命令与终端仪表盘 | `App.New`, `Subcommand`, `Flag`, `Arg`, `RunArgsWithOut`, `Matches.Provided`, `Run`, `Panel`, `PanelWith`, `KeyValue`, `Divider`, `RenderTable`, `Success`/`Warn`/`Error`/`Info`/`Muted`/`Bold`, `ColorEnabled`, `NewBar` |
 | `grove.http` | 真实回环 HTTP 巡检与一行式预检 | `Client.New(ClientOptions)`, `Request`, `TimeoutMs`, `Send`, `GetText`, `GetJson` |
-| `grove.html` | HTML SEO 审计：标题、meta 描述、h1、链接清单 | `ParseWith`, `Document.Title`, `SelectOne("meta[name=description]")`, `Select("h1")`, `Select("a[href]")` |
+| `grove.html` | RCDATA title/textarea 的 HTML SEO 审计：标题、meta 描述、h1、链接清单 | `ParseWith`, `Document.Title`, `SelectOne("meta[name=description]")`, `Select("h1")`, `Select("a[href]")` |
 | `grove.datetime` | RFC 3339 时间戳、固定时区偏移、相对时间与耗时 Span | `NowUtc`, `Offset.Parse`, `WithOffset`, `FormatRfc3339`, `Format`, `Humanize`, `Span.Between` |
-| `grove.img` | 全程 Canvas 原地绘制 960×480 深色状态卡 | `Canvas.NewWith`, `FillLinearGradient`, `FillRoundedRect`, `DrawRect`, `DrawLine`, `DrawLineAA`, `DrawCircleAA`, `Overlay`, `IntoImage`, `Encode(.Png)`, `DecodeWith` |
-| `grove.tmpl` | 响应式离线暗色 HTML 报告，默认自动转义防 XSS | `Template.CompileWith`, `Context.New().WithStr/WithInt/WithFloat/WithBool/WithList`, `Render` |
-| `grove.crypto` | SHA-256 清单、Ed25519 签名验签、AEAD 往返封装 | `Sha256Hex`, `Sha256Text`, `GenerateSigningKey`, `Sign`, `Verify`, `GenerateKey`, `EncryptText`, `DecryptText`, `ConstantTimeEqual` |
-| `grove.archive` | 安全打包/解包/列目 `.tar.gz` 与 `.zip` | `PackBytes`, `UnpackBytes`, `ListEntries`, `ExtractOptions.Default`, `DetectFormat`, `ArchiveEntry` |
-| `grove.testing` | 端到端与对抗回归测试 | `Eq`, `Ne`, `Contains`, `StartsWith`, `ErrKind`, `Ok`, `TempWorkspace`, `AssertSnapshot` |
+| `grove.img` | 全程 Canvas 原地绘制 960×480 官方品牌状态卡 | `Canvas.NewWith`, `FillLinearGradient`, `FillRoundedRect`, `DrawLineAA`, `DrawCircleAA`, `DrawAsciiText`, `MeasureAsciiText`, `IntoImage`, `Encode(.Png)`, `DecodeWith` |
+| `grove.tmpl` | 响应式离线暗色 HTML 报告：内联 SVG 徽标/favicon，默认自动转义防 XSS | `Template.CompileWith`, `Value.FromMap`, `Value.FromStrMap`, `Value.FromList`, `Context.New().WithStr/WithInt/WithFloat/WithBool/WithValue`, `Render` |
+| `grove.crypto` | SHA-256 清单、Ed25519 签名验签、AEAD 往返封装 | `Sha256Hex`, `Sha256Text`, `GenerateSigningKey`, `SignHex`, `VerifyHex`, `PublicKeyHex`, `HexEncode`, `HexDecode`, `GenerateKey`, `EncryptText`, `DecryptText`, `ConstantTimeEqual` |
+| `grove.archive` | 安全打包/解包/列目/格式解析 `.tar.gz` 与 `.zip` | `ParseFormat`, `ArchiveFormat.Name`, `PackBytes`, `UnpackBytes`, `ListEntries`, `ExtractOptions.Default`, `DetectFormat`, `ArchiveEntry` |
+| `grove.testing` | Loopback 演示服务 + 端到端与对抗回归测试 | `LoopbackServer.Start/BaseUrl/Port/RequestCount/Close`, `MockRequest`/`MockResponse`, `Eq`, `Ne`, `Contains`, `StartsWith`, `ErrKind`, `Ok`, `TempWorkspace`, `AssertSnapshot` |
 
 ## 终端演示输出
 
@@ -121,8 +126,8 @@ $LIN run . -- demo --out out --format targz
 
 | 文件 | 内容 |
 | :--- | :--- |
-| `status-card.png` | 960×480 RGBA PNG：深石板蓝纵向渐变背景、圆角顶部导航条 + 预渲染 24×24 几何脉搏徽章 + 3 颗状态灯、3 张带强调条/光晕的 KPI 圆角卡片、左下 Xiaolin Wu 抗锯齿延迟折线图、右下每端点健康进度条。0.2.1 无字体，故卡片仅用形状/颜色表达。 |
-| `report.html` | 自包含暗色响应式仪表盘：无 CDN、内联 CSS、`status-card.png` data URL 与 SHA-256 指纹、端点审计明细（标题/meta/h1/链接或健康 JSON），经 `grove.tmpl` 自动转义防 XSS。 |
+| `status-card.png` | 960×480 RGBA PNG：深色现代卡片底 + 官方 Lin 蓝青渐变顶条（`#29A8FF → #007ACC`）、3 张圆角 KPI 指标块与语义绿/黄/红状态点、`UP`/`WARN`/`DOWN` 徽章、`DrawAsciiText` 清晰标题/KPI/延迟数值/端点标签、抗锯齿延迟折线图、端点状态行，以及按官方 64×64 viewBox 几何（竖条 x=14,y=10,w=12,h=44 + 横条 x=30,y=42,w=20,h=12）用 Canvas 绘制的官方 "L" 标识与角落 `Powered by Lin & Grove` 徽章。 |
+| `report.html` | 自包含现代暗色报告：无 CDN、极简内联 CSS/字体栈、内联官方 19 行 Lin SVG `Powered by Lin` 页眉小标、`data:image/svg+xml` favicon、内嵌 `status-card.png` data URL（字节一致）、卡片 SHA-256 指纹、状态徽章、端点审计明细（标题/meta/h1/链接或健康 JSON），经 `grove.tmpl` 自动转义防 XSS。 |
 | `pulse-bundle.tar.gz` / `pulse-bundle.zip` | 4 个安全相对路径条目的签名归档：`report.html`、`status-card.png`、`manifest.txt`（确定性元数据 + 每文件 `sha256  <filename>  <hex>` 行）、`manifest.sig`（对 manifest 字节的 64B Ed25519 签名，128 字符小写 hex）。 |
 | `pubkey.hex` | 本次打包生成的 64 字符小写 Ed25519 公钥，供 `verify --pubkey` 使用。 |
 
@@ -145,8 +150,10 @@ $LIN run . -- seal --key 00112233445566778899aabbccddeeff00112233445566778899aab
 
 复制 `pulse.example.toml` 为 `pulse.toml`，按需编辑 `[output]`、`[probe]`、`[ui]` 与
 `[[targets]]`。优先级：内置默认值 < `pulse.toml` < `PULSE_*` 环境变量 < 显式 CLI 参数
-（`demo`/`check` 的 `--format`）。嵌套路径使用 `PULSE_` 前缀 + 大写路径段以 `__` 连接
-（兼容单 `_` 回退），例如：
+（`demo`/`check` 的 `--format`，通过 `Matches.Provided` 判定）。内置默认 schema 先与
+`pulse.toml` 合并，再由 `Config.WithEnv("PULSE_")` 覆盖全部已存在叶路径；
+`IntStrict`/`BoolStrict` 对非法值直接报错而不再静默回退。嵌套路径使用 `PULSE_` 前缀 +
+大写路径段以 `__` 连接（兼容单 `_` 回退），例如：
 
 ```bash
 PULSE_PROBE__TIMEOUT_MS=1500 \
@@ -178,12 +185,12 @@ $LIN test --no-cache --race .
 
 `src/pulse_test.lin` 覆盖 10 组测试：
 
-1. `TestDemoEndToEndAll12GroveModules` — 通过 `BuildApp().RunArgsWith` 跑通全部 12 模块、终端圆角面板/表格、960×480 PNG、转义报告、tar.gz 验签。
+1. `TestDemoEndToEndAll12GroveModules` — 通过 `BuildApp().RunArgsWithOut` 跑通全部 12 模块、终端圆角面板/表格、960×480 PNG、内联 SVG/favicon 报告、转义报告、内嵌 PNG 与 `status-card.png` 字节一致、tar.gz 验签。
 2. `TestDemoZipFormatAndTamperDetection` — `.zip` 归档及 `report.html`/`manifest.sig` 1 字节篡改拒绝。
-3. `TestHtmlAuditExtractsSeoAndEscapesXssInReport` — SEO 提取与报告 XSS 转义。
-4. `TestConfigPrecedenceTomlAndPulseEnvOverrides` — TOML 与 `PULSE_*` 覆盖优先级及非法配置映射。
-5. `TestTerminalDashboardNoColorAndCjkAlignment` — `NO_COLOR=1` 无 ANSI 与中文面板对齐。
-6. `TestCardRender960x480ZeroCopyCanvas` — 0 目标、正常、全失败、极端延迟均安全输出 960×480 PNG。
+3. `TestHtmlAuditExtractsSeoAndEscapesXssInReport` — RCDATA 原生 `<script>` 标题夹具、SEO 提取与报告 XSS 转义。
+4. `TestConfigPrecedenceTomlAndPulseEnvOverrides` — TOML 与 `PULSE_*` 覆盖优先级、`IntStrict`/`BoolStrict` 非法配置映射。
+5. `TestTerminalDashboardNoColorAndCjkAlignment` — `NO_COLOR=1` 无 ANSI 与中文面板/表格对齐。
+6. `TestCardRender960x480ZeroCopyCanvas` — 0 目标、正常、全失败、极端延迟均安全输出 960×480 PNG，并验证官方蓝青顶条渐变、琥珀 `WARN` 徽章、绿色语义点与官方 Logo 蓝色像素。
 7. `TestSealSubcommandAeadRoundTripAndVerifyCliExitCodes` — AEAD 往返/篡改与 `verify` 退出码 0/1/2。
 8. `TestSnapshotReportSummaryStability` — 固定时间戳/指标，通过 `gt.AssertSnapshot` 验证摘要确定性。
 9. `TestEnvOutputFormatZipProducesZipBundle` — 仅设置 `PULSE_OUTPUT__FORMAT=zip` 且不传 `--format` 时写出并验签 `pulse-bundle.zip`；显式 `--format targz` 可覆盖环境变量。
@@ -191,13 +198,10 @@ $LIN test --no-cache --race .
 
 ## 已知说明与真实摩擦
 
-- `grove 0.2.1` 的 `grove.img` 尚不支持文字/字体绘制，因此状态卡以形状与颜色表达层级，
-  可读文字信息集中在终端仪表盘与 HTML 报告。
-- 开发过程中真实踩到的跨模块摩擦记录在 [`FRICTION_LOG.md`](FRICTION_LOG.md)（7 条，
-  含 `grove 0.3.0` 改进建议）。
-- 测试时遇到的 Lin 编译/工具链问题（别名导入 `std.testing as stdtest` 且使用
-  `^stdtest.Test` 时 `lin test` 发现 0 个测试）已按规范记录到工作区 `LIN_ISSUES.md`
-  的 `ISSUE-045`，并通过保留原导入/签名的兼容写法绕过。
-- `lin.lock` 已提交以锁定本地 path 依赖 `../../grove`；待索引注册后将依赖切换为
-  `lin-community/grove`。
+- 初始构建遇到的 7 条跨模块摩擦已全部通过 `grove 0.3.0`-quality API 消除（`cli.RunArgsWithOut`/`Matches.Provided`、`config.*Strict`、`img.DrawAsciiText`/TrueType、`html` RCDATA、`crypto` hex 助手、`archive.ParseFormat`/`Name`、`testing.LoopbackServer`、`tmpl.Value.FromMap/FromStrMap/FromList`）；详见 [`FRICTION_LOG.md`](FRICTION_LOG.md) 的 7/7 清零记录与剩余建议。
+- `ISSUE-045`（别名 `stdtest.Test` 测试发现 0 个）已由 Lin `0.20.0` 修复；本仓现仅保留
+  `import std.testing as stdtest`，全部 10 组测试均正常发现并通过（常规与 `--race`），已无
+  双导入 workaround。
+- `lin.lock` 已提交以锁定本地 path 依赖 `../../grove`（18 个 registry 包，含 `font`、`router`，
+  无 `zip`）；待索引注册后将依赖切换为 `lin-community/grove`。
 - 许可证：Apache-2.0（见 `LICENSE`）。

@@ -1,4 +1,6 @@
 //! End-to-end and adversarial tests built on `grove.testing` (dogfooding all 12 modules).
+//! ISSUE-045 is fixed in Lin 0.20.0+: the aliased `std.testing as stdtest` import alone
+//! discovers and runs every `@Test` without a duplicate unaliased import.
 
 @file:When(BuildTarget.IS_TEST)
 
@@ -11,42 +13,61 @@ import grove.html
 import grove.img
 import grove.limits
 import grove.testing as gt
+import std.encoding
 import std.io
 import std.os
 import std.strings
-// WORKAROUND(lin): see LIN_ISSUES.md #ISSUE-045; keep the required stdtest alias
-// and also import std.testing so @Test discovery recognizes ^stdtest.Test.
-import std.testing
 import std.testing as stdtest
 
-struct PulseTestBox {
+struct PulseCapture {
 	sb: StringBuilder
 }
 
-struct PulseTestWriter {
-	cell: ^PulseTestBox
+def PulseCapture {
+	fun New() -> PulseCapture {
+		PulseCapture{ sb: StringBuilder.New() }
+	}
+
+	fun Output(self) -> String {
+		self.sb.Build()
+	}
 }
 
-def PulseTestWriter: io.Writer {
+def PulseCapture: io.Writer {
 	pub fun Write(var self, data: Slice[U8]) -> I64 ! io.IoError {
 		var i: I64 = 0
 		for i < data.Len() {
-			(*self.cell).sb.AppendByte(data[i])
+			self.sb.AppendByte(data[i])
 			i += 1
 		}
 		.Ok(data.Len())
 	}
 }
 
+fun PulseCliHandler(m: cli.Matches, var w: PulseCapture) -> I64 ! err.GroveError {
+	HandleWithWriter(m, var w)
+}
+
 fun RunCliCapture(argv: List[String]) -> struct(I64, String) {
-	let cell = box PulseTestBox{ sb: StringBuilder.New() }
-	var appOut = PulseTestWriter{ cell: cell }
-	let code = BuildApp().RunArgsWith(argv, var appOut, (m) => {
-		var commandOut = PulseTestWriter{ cell: cell }
-		HandleWithWriter(m, var commandOut)
-	})
-	let output = (*cell).sb.Build()
+	var out = PulseCapture.New()
+	let code = BuildApp().RunArgsWithOut(argv, var out, PulseCliHandler)
+	let output = out.Output()
 	.(code, output)
+}
+
+fun TestExtractDataUrl(html: String, prefix: String) -> String {
+	let idx = match html.IndexOf(prefix) {
+		.Some(i) => i
+		.None => -1
+	}
+	if idx < 0 { return "" }
+	let start = idx + prefix.Len()
+	let tail = html.Slice(start, html.Len())
+	let end = match tail.IndexOf("\"") {
+		.Some(i) => i
+		.None => tail.Len()
+	}
+	tail.Slice(0, end)
 }
 
 fun TestCleanup(ws: gt.TempWorkspace) {
@@ -170,6 +191,20 @@ fun TestAssertCard(t: ^stdtest.Test, metrics: Metrics, results: List[ProbeResult
 		if let .Some(im) = gt.Ok(t, img.DecodeWith(png, limits.Limits.Default()), label + " decode png") {
 			gt.Eq(t, im.Width(), 960, label + " width")
 			gt.Eq(t, im.Height(), 480, label + " height")
+			if let .Some(px0) = im.GetPixel(0, 0) {
+				gt.Eq(t, px0.r, 41 as U8, label + " top bar left #29A8FF r")
+				gt.Eq(t, px0.g, 168 as U8, label + " top bar left #29A8FF g")
+				gt.Eq(t, px0.b, 255 as U8, label + " top bar left #29A8FF b")
+			} else {
+				t.Fail(label + " top-left pixel missing")
+			}
+			if let .Some(px1) = im.GetPixel(959, 0) {
+				gt.Eq(t, px1.r, 0 as U8, label + " top bar right #007ACC r")
+				gt.Eq(t, px1.g, 122 as U8, label + " top bar right #007ACC g")
+				gt.Eq(t, px1.b, 204 as U8, label + " top bar right #007ACC b")
+			} else {
+				t.Fail(label + " top-right pixel missing")
+			}
 		}
 	}
 }
@@ -215,11 +250,19 @@ fun TestDemoEndToEndAll12GroveModules(t: ^stdtest.Test) {
 	}
 	gt.StartsWith(t, reportHtml, "<!DOCTYPE html>", "report doctype")
 	gt.Contains(t, reportHtml, "Grove Pulse Report", "report title tag")
+	gt.Contains(t, reportHtml, "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\" fill=\"none\">", "inline official lin svg badge")
+	gt.Contains(t, reportHtml, "Powered by Lin", "powered by lin badge text")
+	gt.Contains(t, reportHtml, "data:image/svg+xml;base64,", "svg favicon data uri")
+	gt.Contains(t, reportHtml, "data:image/png;base64,", "embedded png data uri")
 	gt.Contains(t, reportHtml, "links (3)", "html audit links count")
 	gt.Contains(t, reportHtml, "grove-api", "json health service")
 	gt.Contains(t, reportHtml, "0.2.1", "json health version")
 	gt.Contains(t, reportHtml, "&lt;script&gt;alert(1)&lt;/script&gt;", "xss title escaped")
 	gt.NotContains(t, reportHtml, "<script>", "no unescaped script tag")
+	let embeddedB64 = TestExtractDataUrl(reportHtml, "data:image/png;base64,")
+	if let .Some(embeddedPng) = gt.Ok(t, encoding.Base64Decode(embeddedB64), "decode embedded png") {
+		gt.BytesEq(t, embeddedPng, cardBytes, "embedded png byte-identical to status-card.png")
+	}
 
 	let bundleBytes = match ws.ReadBytes("pulse-bundle.tar.gz") {
 		.Ok(b) => b
@@ -241,7 +284,7 @@ fun TestDemoEndToEndAll12GroveModules(t: ^stdtest.Test) {
 
 	if let .Some(entryNames) = gt.Ok(t, archive.ListEntries(bundleBytes, .TarGz), "archive list entries") {
 		gt.Eq(t, entryNames.Len(), 4, "bundle entry count")
-		let joined = String.Join(entryNames, ",")
+		let joined = String.Join(entryNames.AsSlice(), ",")
 		gt.Contains(t, joined, "report.html", "entry report.html")
 		gt.Contains(t, joined, "status-card.png", "entry status-card.png")
 		gt.Contains(t, joined, "manifest.txt", "entry manifest.txt")
@@ -301,7 +344,7 @@ fun TestDemoZipFormatAndTamperDetection(t: ^stdtest.Test) {
 
 @Test
 fun TestHtmlAuditExtractsSeoAndEscapesXssInReport(t: ^stdtest.Test) {
-	let page = "<html><head><title>A &amp; &lt;script&gt;x&lt;/script&gt;</title><meta name=\"description\" content=\"Desc &amp; more\"></head><body><h1>Hello World</h1><a href=\"/one\">One</a><a href=\"/two\">Two</a><a href=\"https://example.invalid/three\">Three</a></body></html>"
+	let page = "<html><head><title>A &amp; <script>x</script></title><meta name=\"description\" content=\"Desc &amp; more\"></head><body><h1>Hello World</h1><a href=\"/one\">One</a><a href=\"/two\">Two</a><a href=\"https://example.invalid/three\">Three</a></body></html>"
 	let doc = match html.ParseWith(page, limits.Limits.Default()) {
 		.Ok(d) => d
 		.Err(e) => {
@@ -309,7 +352,7 @@ fun TestHtmlAuditExtractsSeoAndEscapesXssInReport(t: ^stdtest.Test) {
 			return
 		}
 	}
-	gt.Eq(t, doc.Title(), "A & <script>x</script>", "title decoded")
+	gt.Eq(t, doc.Title(), "A & <script>x</script>", "title decoded as RCDATA")
 	let desc = match doc.SelectOne("meta[name=description]") {
 		.Ok(.Some(el)) => el.AttrOr("content", "")
 		.Ok(.None) => {
@@ -345,7 +388,7 @@ fun TestHtmlAuditExtractsSeoAndEscapesXssInReport(t: ^stdtest.Test) {
 	for a in anchors {
 		links.Push(a.AttrOr("href", ""))
 	}
-	gt.Eq(t, String.Join(links, ","), "/one,/two,https://example.invalid/three", "links extracted")
+	gt.Eq(t, String.Join(links.AsSlice(), ","), "/one,/two,https://example.invalid/three", "links extracted")
 
 	let results: List[ProbeResult] = [ProbeResult{
 		name: "XSS 站点"
@@ -375,6 +418,8 @@ fun TestHtmlAuditExtractsSeoAndEscapesXssInReport(t: ^stdtest.Test) {
 	}
 	if let .Some(reportHtml) = gt.Ok(t, RenderReport(data), "render xss report") {
 		gt.Contains(t, reportHtml, "A &amp; &lt;script&gt;x&lt;/script&gt;", "xss title escaped")
+		gt.Contains(t, reportHtml, "data:image/svg+xml;base64,", "xss report has svg favicon")
+		gt.Contains(t, reportHtml, "Powered by Lin", "xss report has lin badge")
 		gt.NotContains(t, reportHtml, "<script>", "no raw script tag")
 		gt.NotContains(t, reportHtml, "A & <script>", "no raw title payload")
 		gt.Contains(t, reportHtml, "Desc &amp; more", "description escaped")
@@ -657,6 +702,36 @@ fun TestCardRender960x480ZeroCopyCanvas(t: ^stdtest.Test) {
 	gt.Eq(t, m1.healthPct, 67, "normal health pct")
 	gt.Eq(t, m1.avgLatencyMs, 13, "normal avg latency")
 	TestAssertCard(t, m1, normal, "normal targets")
+	if let .Some(png) = gt.Ok(t, RenderStatusCard(m1, normal), "render normal card for palette check") {
+		if let .Some(im) = gt.Ok(t, img.DecodeWith(png, limits.Limits.Default()), "decode normal card for palette check") {
+			if let .Some(badgePx) = im.GetPixel(220, 138) {
+				gt.Eq(t, badgePx.r, 245 as U8, "WARN badge amber r")
+				gt.Eq(t, badgePx.g, 158 as U8, "WARN badge amber g")
+				gt.Eq(t, badgePx.b, 11 as U8, "WARN badge amber b")
+			} else {
+				t.Fail("status badge sample pixel missing")
+			}
+			if let .Some(dotPx) = im.GetPixel(592, 144) {
+				gt.Eq(t, dotPx.r, 245 as U8, "WARN semantic dot amber r")
+				gt.Eq(t, dotPx.g, 158 as U8, "WARN semantic dot amber g")
+				gt.Eq(t, dotPx.b, 11 as U8, "WARN semantic dot amber b")
+			} else {
+				t.Fail("semantic dot sample pixel missing")
+			}
+			if let .Some(greenPx) = im.GetPixel(520, 293) {
+				gt.Eq(t, greenPx.r, 34 as U8, "healthy endpoint dot green r")
+				gt.Eq(t, greenPx.g, 197 as U8, "healthy endpoint dot green g")
+				gt.Eq(t, greenPx.b, 94 as U8, "healthy endpoint dot green b")
+			} else {
+				t.Fail("healthy endpoint dot sample pixel missing")
+			}
+			var logoBlue = false
+			if let .Some(logoPx) = im.GetPixel(37, 40) {
+				logoBlue = logoPx.b > 180 as U8 && logoPx.r < 80 as U8
+			}
+			gt.Eq(t, logoBlue, true, "official lin logo blue gradient pixel present")
+		}
+	}
 
 	let failed: List[ProbeResult] = [ProbeResult{
 		name: "Down A"
@@ -735,7 +810,7 @@ fun TestSealSubcommandAeadRoundTripAndVerifyCliExitCodes(t: ^stdtest.Test) {
 		let first = token.ByteAt(0)
 		let repl = if first == b'A' { "B" } else { "A" }
 		let tamperedToken = repl + token.Slice(1, token.Len())
-		if let .Some(keyBytes) = gt.Ok(t, PulseHexDecodeStrict(fixedKey, 32), "decode fixed key") {
+		if let .Some(keyBytes) = gt.Ok(t, PulseDecodeHexExact(fixedKey, 32), "decode fixed key") {
 			gt.ErrKind(t, crypto.DecryptText(keyBytes, tamperedToken), err.GroveErrorKind.InvalidInput, "tampered AEAD token rejected")
 		}
 	}
