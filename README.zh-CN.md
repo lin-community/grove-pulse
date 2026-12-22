@@ -49,7 +49,7 @@ pulse.toml + PULSE_* 环境变量
         ├── grove.tmpl        ──► report.html（CompileWith + 不可变 Context.With*，自动转义）
         ├── grove.archive     ──► tar.gz / zip（PackBytes / UnpackBytes / ListEntries / ExtractOptions.Default）
         ├── grove.crypto      ──► 清单 SHA-256 + Ed25519 签名 + AEAD seal（ConstantTimeEqual）
-        ├── grove.testing     ──► 8 组端到端与对抗测试（Eq/Ne/Contains/StartsWith/ErrKind/Ok/TempWorkspace/AssertSnapshot）
+        ├── grove.testing     ──► 10 组端到端与对抗测试（Eq/Ne/Contains/StartsWith/ErrKind/Ok/TempWorkspace/AssertSnapshot）
         └── grove.cli         ──► App / 5 个子命令 + 圆角终端仪表盘（Panel/KeyValue/Divider/RenderTable/语义色）
 ```
 
@@ -73,7 +73,8 @@ pulse.toml + PULSE_* 环境变量
 ## 终端演示输出
 
 以下为 `NO_COLOR=1` 下的实测输出（不设置时同一面板与语义状态会自动着色；设置
-`NO_COLOR` 后所有 ANSI 干净降级）：
+`NO_COLOR` 后所有 ANSI 干净降级）。同样可通过配置 `[ui] color = false` 或
+`PULSE_UI__COLOR=false` 关闭全部 ANSI：
 
 ```text
 $LIN run . -- demo --out out --format targz
@@ -143,14 +144,21 @@ $LIN run . -- seal --key 00112233445566778899aabbccddeeff00112233445566778899aab
 ## 配置说明
 
 复制 `pulse.example.toml` 为 `pulse.toml`，按需编辑 `[output]`、`[probe]`、`[ui]` 与
-`[[targets]]`。优先级：内置默认值 < `pulse.toml` < `PULSE_*` 环境变量。嵌套路径使用
-`PULSE_` 前缀 + 大写路径段以 `__` 连接（兼容单 `_` 回退），例如：
+`[[targets]]`。优先级：内置默认值 < `pulse.toml` < `PULSE_*` 环境变量 < 显式 CLI 参数
+（`demo`/`check` 的 `--format`）。嵌套路径使用 `PULSE_` 前缀 + 大写路径段以 `__` 连接
+（兼容单 `_` 回退），例如：
 
 ```bash
 PULSE_PROBE__TIMEOUT_MS=1500 \
 PULSE_OUTPUT__FORMAT=zip \
 $LIN run . -- check --out out-check
 ```
+
+`output.format` 仅接受 `targz`/`zip`，会先去除空白、转小写并校验合法性；设置
+`PULSE_OUTPUT__FORMAT=zip` 且不传 `--format` 时，`demo`/`check` 会写出
+`pulse-bundle.zip`（不会生成 `.tar.gz`），而显式 `--format targz` 仍可覆盖环境变量与
+TOML。`[ui] color = false` 或 `PULSE_UI__COLOR=false` 会像 `NO_COLOR=1` 一样关闭全部
+终端 ANSI 样式（未设置 `NO_COLOR` 时默认保持彩色）。
 
 `check` 按配置巡检目标；`card` 使用默认示例指标渲染 960×480 PNG。非法 TOML 或语义值
 （超界 timeout、非法 format、非法目标 URL/kind、错误类型环境变量）统一返回
@@ -168,7 +176,7 @@ $LIN test --no-cache .
 $LIN test --no-cache --race .
 ```
 
-`src/pulse_test.lin` 覆盖 8 组测试：
+`src/pulse_test.lin` 覆盖 10 组测试：
 
 1. `TestDemoEndToEndAll12GroveModules` — 通过 `BuildApp().RunArgsWith` 跑通全部 12 模块、终端圆角面板/表格、960×480 PNG、转义报告、tar.gz 验签。
 2. `TestDemoZipFormatAndTamperDetection` — `.zip` 归档及 `report.html`/`manifest.sig` 1 字节篡改拒绝。
@@ -178,6 +186,8 @@ $LIN test --no-cache --race .
 6. `TestCardRender960x480ZeroCopyCanvas` — 0 目标、正常、全失败、极端延迟均安全输出 960×480 PNG。
 7. `TestSealSubcommandAeadRoundTripAndVerifyCliExitCodes` — AEAD 往返/篡改与 `verify` 退出码 0/1/2。
 8. `TestSnapshotReportSummaryStability` — 固定时间戳/指标，通过 `gt.AssertSnapshot` 验证摘要确定性。
+9. `TestEnvOutputFormatZipProducesZipBundle` — 仅设置 `PULSE_OUTPUT__FORMAT=zip` 且不传 `--format` 时写出并验签 `pulse-bundle.zip`；显式 `--format targz` 可覆盖环境变量。
+10. `TestConfigUiColorFalseDisablesAnsi` — `PULSE_UI__COLOR=false` 与 `[ui] color = false` 在 demo/verify/seal 中关闭全部 ANSI，同时默认彩色行为保持不变。
 
 ## 已知说明与真实摩擦
 

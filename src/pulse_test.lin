@@ -495,7 +495,7 @@ fun TestTerminalDashboardNoColorAndCjkAlignment(t: ^stdtest.Test) {
 		fingerprint: "fingerprint"
 		verifyOk: true
 	}
-	let dash = RenderDashboard(data)
+	let dash = RenderDashboard(data, true)
 	gt.NotContains(t, dash, "\x1B[", "no ANSI under NO_COLOR")
 	gt.Contains(t, dash, "主站首页", "CJK endpoint visible")
 	gt.Contains(t, dash, "╭─ Grove Pulse 巡检仪表盘", "rounded panel present")
@@ -527,6 +527,118 @@ fun TestTerminalDashboardNoColorAndCjkAlignment(t: ^stdtest.Test) {
 	gt.NotContains(t, sealRun.1, "\x1B[", "CLI output has no ANSI under NO_COLOR")
 	gt.Contains(t, sealRun.1, "AEAD Seal", "seal panel title")
 	gt.Contains(t, sealRun.1, "sealed + opened", "seal status text")
+}
+
+@Test
+fun TestEnvOutputFormatZipProducesZipBundle(t: ^stdtest.Test) {
+	let ws = gt.TempWorkspace.New(t)
+	defer {
+		TestCleanup(ws)
+	}
+	let prevFormat = os.LookupEnv("PULSE_OUTPUT__FORMAT")
+	defer {
+		TestRestoreEnv("PULSE_OUTPUT__FORMAT", prevFormat)
+	}
+	TestSetEnv(t, "PULSE_OUTPUT__FORMAT", "zip")
+	let run = RunCliCapture(["demo", "--out", ws.Root()])
+	gt.Eq(t, run.0, 0, "env zip demo exit code")
+	gt.Eq(t, ws.Exists("pulse-bundle.zip"), true, "env zip bundle written")
+	gt.Eq(t, ws.Exists("pulse-bundle.tar.gz"), false, "env zip does not write tar.gz")
+	let zipBytes = match ws.ReadBytes("pulse-bundle.zip") {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail("read env zip bundle failed: " + e.ToString())
+			return
+		}
+	}
+	let pubRaw = match ws.ReadText("pubkey.hex") {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("read pubkey.hex failed: " + e.ToString())
+			return
+		}
+	}
+	let pubKey = pubRaw.Trim()
+	if let .Some(ver) = gt.Ok(t, VerifyBundle(zipBytes, .Zip, pubKey, archive.ExtractOptions.Default()), "verify env zip bundle") {
+		gt.Eq(t, ver.format, "zip", "verified env zip format")
+		gt.Eq(t, ver.entries.Len(), 4, "verified env zip entries")
+	}
+	let cliOut = match ws.Path("cli-targz") {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("cli-out path failed: " + e.ToString())
+			return
+		}
+	}
+	let override = RunCliCapture(["demo", "--out", cliOut, "--format", "targz"])
+	gt.Eq(t, override.0, 0, "cli targz override exit code")
+	gt.Eq(t, ws.Exists("cli-targz/pulse-bundle.tar.gz"), true, "cli override writes tar.gz")
+	gt.Eq(t, ws.Exists("cli-targz/pulse-bundle.zip"), false, "cli override does not write zip")
+}
+
+@Test
+fun TestConfigUiColorFalseDisablesAnsi(t: ^stdtest.Test) {
+	let ws = gt.TempWorkspace.New(t)
+	defer {
+		TestCleanup(ws)
+	}
+	let prevNoColor = os.LookupEnv("NO_COLOR")
+	let prevUiColor = os.LookupEnv("PULSE_UI__COLOR")
+	defer {
+		TestRestoreEnv("NO_COLOR", prevNoColor)
+		TestRestoreEnv("PULSE_UI__COLOR", prevUiColor)
+	}
+	TestUnsetEnv(t, "NO_COLOR")
+	TestUnsetEnv(t, "PULSE_UI__COLOR")
+	gt.Eq(t, cli.ColorEnabled(), true, "unset NO_COLOR keeps color eligible")
+
+	TestSetEnv(t, "PULSE_UI__COLOR", "false")
+	let envRun = RunCliCapture(["demo", "--out", ws.Root()])
+	gt.Eq(t, envRun.0, 0, "PULSE_UI__COLOR=false demo exit")
+	gt.NotContains(t, envRun.1, "\x1B[", "PULSE_UI__COLOR=false disables ANSI")
+	gt.Contains(t, envRun.1, "Grove Pulse 巡检仪表盘", "env color=false dashboard CJK")
+	gt.Contains(t, envRun.1, "Endpoint", "env color=false table present")
+
+	TestUnsetEnv(t, "PULSE_UI__COLOR")
+	let tomlPath = match ws.WriteText("pulse-color.toml", "[ui]\ncolor = false\n") {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("write pulse-color.toml failed: " + e.ToString())
+			return
+		}
+	}
+	let tomlRun = RunCliCapture(["demo", "--out", ws.Root(), "--config", tomlPath])
+	gt.Eq(t, tomlRun.0, 0, "toml color=false demo exit")
+	gt.NotContains(t, tomlRun.1, "\x1B[", "toml color=false disables ANSI")
+	gt.Contains(t, tomlRun.1, "Grove Pulse 巡检仪表盘", "toml color=false dashboard CJK")
+
+	let colorRun = RunCliCapture(["demo", "--out", ws.Root()])
+	gt.Eq(t, colorRun.0, 0, "default color demo exit")
+	gt.Contains(t, colorRun.1, "\x1B[", "default color emits ANSI")
+
+	TestSetEnv(t, "PULSE_UI__COLOR", "false")
+	let bundlePath = match ws.Path("pulse-bundle.tar.gz") {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("bundle path failed: " + e.ToString())
+			return
+		}
+	}
+	let pubRaw = match ws.ReadText("pubkey.hex") {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("read pubkey.hex failed: " + e.ToString())
+			return
+		}
+	}
+	let verifyRun = RunCliCapture(["verify", bundlePath, "--pubkey", pubRaw.Trim()])
+	gt.Eq(t, verifyRun.0, 0, "color=false verify exit")
+	gt.NotContains(t, verifyRun.1, "\x1B[", "color=false verify panel no ANSI")
+	gt.Contains(t, verifyRun.1, "Verified", "color=false verify text present")
+	let sealRun = RunCliCapture(["seal", "color test 测试"])
+	gt.Eq(t, sealRun.0, 0, "color=false seal exit")
+	gt.NotContains(t, sealRun.1, "\x1B[", "color=false seal panel no ANSI")
+	gt.Contains(t, sealRun.1, "sealed + opened", "color=false seal text present")
 }
 
 @Test

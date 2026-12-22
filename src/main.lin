@@ -143,8 +143,10 @@ fun RunMockPreflight(baseUrl: String) -> String {
 }
 
 fun RunDemo[W](var out: W, outDir: String, rawFormat: String, configPath: String, tz: String) -> Unit ! err.GroveError where W: io.Writer {
-	let formatName = try ParseArchiveFormatName(rawFormat)
 	let cfg = try LoadConfig(configPath)
+	let resolvedFormat = if rawFormat.Trim().Len() > 0 { rawFormat } else { cfg.format }
+	let formatName = try ParseArchiveFormatName(resolvedFormat)
+	let useColor = cfg.color && cli.ColorEnabled()
 	_ = try ResolveOffset(tz)
 	let expectedRequests: I64 = 5
 	let mock = try StartMockServer(expectedRequests)
@@ -175,16 +177,18 @@ fun RunDemo[W](var out: W, outDir: String, rawFormat: String, configPath: String
 		mockBaseUrl: mock.baseUrl
 		preflight: preflight
 	}
-	try WritePulse(var out, RenderDashboard(dash) + "\n")
+	try WritePulse(var out, RenderDashboard(dash, useColor) + "\n")
 	.Ok(.())
 }
 
 fun RunCheck[W](var out: W, outDir: String, rawFormat: String, configPath: String, tz: String) -> Unit ! err.GroveError where W: io.Writer {
-	let formatName = try ParseArchiveFormatName(rawFormat)
 	let cfg = try LoadConfig(configPath)
+	let resolvedFormat = if rawFormat.Trim().Len() > 0 { rawFormat } else { cfg.format }
+	let formatName = try ParseArchiveFormatName(resolvedFormat)
 	if cfg.targets.Len() == 0 {
 		return .Err(err.GroveError.New(.InvalidConfig, "pulse.check", "no targets configured: add [[targets]] to " + configPath + " or use `demo`"))
 	}
+	let useColor = cfg.color && cli.ColorEnabled()
 	let results = try ProbeTargets(cfg.targets, cfg.limits)
 	let outcome = try FinalizeOutputs(outDir, formatName, cfg, tz, results)
 	let dash = DashboardData{
@@ -204,12 +208,13 @@ fun RunCheck[W](var out: W, outDir: String, rawFormat: String, configPath: Strin
 		fingerprint: outcome.reportData.fingerprint
 		verifyOk: true
 	}
-	try WritePulse(var out, RenderDashboard(dash) + "\n")
+	try WritePulse(var out, RenderDashboard(dash, useColor) + "\n")
 	.Ok(.())
 }
 
 fun RunCard[W](var out: W, outPath: String, configPath: String, tz: String) -> Unit ! err.GroveError where W: io.Writer {
 	let cfg = try LoadConfig(configPath)
+	let useColor = cfg.color && cli.ColorEnabled()
 	_ = try ResolveOffset(tz)
 	if outPath.Len() == 0 {
 		return .Err(err.GroveError.New(.InvalidInput, "pulse.card", "output path must not be empty"))
@@ -222,38 +227,42 @@ fun RunCard[W](var out: W, outPath: String, configPath: String, tz: String) -> U
 		try EnsurePulseDir(parent)
 	}
 	try WritePulseBytes(outPath, png)
-	let pairs: List[cli.KeyVal] = [cli.KeyVal{ key: "status"; value: cli.Success("rendered") }, cli.KeyVal{ key: "path"; value: outPath }, cli.KeyVal{ key: "dimensions"; value: "960x480" }, cli.KeyVal{ key: "bytes"; value: png.Len().ToString() }, cli.KeyVal{ key: "title"; value: cfg.title }, cli.KeyVal{
+	let pairs: List[cli.KeyVal] = [cli.KeyVal{ key: "status"; value: UiSuccess("rendered", useColor) }, cli.KeyVal{ key: "path"; value: outPath }, cli.KeyVal{ key: "dimensions"; value: "960x480" }, cli.KeyVal{ key: "bytes"; value: png.Len().ToString() }, cli.KeyVal{ key: "title"; value: cfg.title }, cli.KeyVal{
 		key: "targets"
 		value: metrics.total.ToString() + " sample endpoints"
 	}]
-	try WritePulse(var out, cli.Panel("Status Card", cli.KeyValue(pairs)) + "\n")
+	try WritePulse(var out, cli.PanelWith("Status Card", cli.KeyValue(pairs), cli.PanelOptions{ color: useColor }) + "\n")
 	.Ok(.())
 }
 
-fun RunVerifyCode[W](var out: W, bundlePath: String, pubKeyHex: String) -> I64 ! err.GroveError where W: io.Writer {
+fun RunVerifyCode[W](var out: W, bundlePath: String, pubKeyHex: String, configPath: String) -> I64 ! err.GroveError where W: io.Writer {
+	let cfg = try LoadConfig(configPath)
+	let useColor = cfg.color && cli.ColorEnabled()
 	let bytes = match limits.ReadFileBounded(bundlePath, limits.DEFAULT_MAX_BYTES) {
 		.Ok(b) => b
 		.Err(e) => {
-			try WritePulse(var out, RenderVerifyFailure(e.ToString()) + "\n")
+			try WritePulse(var out, RenderVerifyFailure(e.ToString(), useColor) + "\n")
 			return .Ok(1)
 		}
 	}
 	let fmt = archive.DetectFormat(bytes, bundlePath)
 	match VerifyBundle(bytes, fmt, pubKeyHex, archive.ExtractOptions.Default()) {
 		.Ok(verification) => {
-			try WritePulse(var out, RenderVerifyPanel(verification) + "\n")
+			try WritePulse(var out, RenderVerifyPanel(verification, useColor) + "\n")
 			.Ok(0)
 		}
 		.Err(e) => {
-			try WritePulse(var out, RenderVerifyFailure(e.ToString()) + "\n")
+			try WritePulse(var out, RenderVerifyFailure(e.ToString(), useColor) + "\n")
 			.Ok(1)
 		}
 	}
 }
 
-fun RunSeal[W](var out: W, text: String, keyHex: String) -> Unit ! err.GroveError where W: io.Writer {
+fun RunSeal[W](var out: W, text: String, keyHex: String, configPath: String) -> Unit ! err.GroveError where W: io.Writer {
+	let cfg = try LoadConfig(configPath)
+	let useColor = cfg.color && cli.ColorEnabled()
 	let sealed = try SealText(text, keyHex)
-	try WritePulse(var out, RenderSealPanel(sealed) + "\n")
+	try WritePulse(var out, RenderSealPanel(sealed, useColor) + "\n")
 	.Ok(.())
 }
 
@@ -267,8 +276,8 @@ pub fun BuildApp() -> cli.App {
 	}).Flag(cli.FlagSpec{
 		name: "format"
 		kind: .Str
-		defaultVal: "targz"
-		help: "Archive format (targz|zip)"
+		defaultVal: ""
+		help: "Archive format (targz|zip; defaults to config/env, then targz)"
 	})
 	let check = cli.Command.New("check", "Probe configured targets and emit artifacts").Flag(cli.FlagSpec{
 		name: "out"
@@ -278,8 +287,8 @@ pub fun BuildApp() -> cli.App {
 	}).Flag(cli.FlagSpec{
 		name: "format"
 		kind: .Str
-		defaultVal: "targz"
-		help: "Archive format (targz|zip)"
+		defaultVal: ""
+		help: "Archive format (targz|zip; defaults to config/env, then targz)"
 	})
 	let card = cli.Command.New("card", "Render a 960x480 PNG status card").Flag(cli.FlagSpec{
 		name: "out"
@@ -316,23 +325,20 @@ pub fun BuildApp() -> cli.App {
 	}).Subcommand(demo).Subcommand(check).Subcommand(card).Subcommand(verify).Subcommand(seal)
 }
 
-/// Executes a parsed command writing terminal output to an injected writer.
-pub fun HandleWithWriter[W](m: cli.Matches, var out: W) -> I64 ! err.GroveError where W: io.Writer {
+fun DispatchWith[W](m: cli.Matches, var out: W, configPath: String, tz: String) -> I64 ! err.GroveError where W: io.Writer {
 	let cmd = match m.Subcommand() {
 		.Some(name) => name
 		.None => ""
 	}
-	let configPath = m.StrOr("config", "pulse.toml")
-	let tz = m.StrOr("tz", "+08:00")
 	if cmd == "demo" {
 		let outDir = m.StrOr("out", "out")
-		let formatName = m.StrOr("format", "targz")
+		let formatName = m.StrOr("format", "")
 		try RunDemo(var out, outDir, formatName, configPath, tz)
 		return .Ok(0)
 	}
 	if cmd == "check" {
 		let outDir = m.StrOr("out", "out")
-		let formatName = m.StrOr("format", "targz")
+		let formatName = m.StrOr("format", "")
 		try RunCheck(var out, outDir, formatName, configPath, tz)
 		return .Ok(0)
 	}
@@ -344,15 +350,32 @@ pub fun HandleWithWriter[W](m: cli.Matches, var out: W) -> I64 ! err.GroveError 
 	if cmd == "verify" {
 		let bundlePath = try m.Arg("bundle")
 		let pubKeyHex = try m.Str("pubkey")
-		return RunVerifyCode(var out, bundlePath, pubKeyHex)
+		return RunVerifyCode(var out, bundlePath, pubKeyHex, configPath)
 	}
 	if cmd == "seal" {
 		let text = try m.Arg("text")
 		let keyHex = m.StrOr("key", "")
-		try RunSeal(var out, text, keyHex)
+		try RunSeal(var out, text, keyHex, configPath)
 		return .Ok(0)
 	}
 	.Err(err.GroveError.New(.InvalidInput, "pulse.cli", "missing or unknown subcommand (try --help)"))
+}
+
+/// Executes a parsed command writing terminal output to an injected writer.
+pub fun HandleWithWriter[W](m: cli.Matches, var out: W) -> I64 ! err.GroveError where W: io.Writer {
+	let configPath = m.StrOr("config", "pulse.toml")
+	let tz = m.StrOr("tz", "+08:00")
+	match DispatchWith(m, var out, configPath, tz) {
+		.Ok(code) => .Ok(code)
+		.Err(e) => {
+			let useColor = match LoadConfig(configPath) {
+				.Ok(cfg) => cfg.color && cli.ColorEnabled()
+				.Err(_) => cli.ColorEnabled()
+			}
+			try WritePulse(var out, UiError(e.ToString(), useColor) + "\n")
+			.Ok(1)
+		}
+	}
 }
 
 /// Process-stdout handler used by `App.Run`.

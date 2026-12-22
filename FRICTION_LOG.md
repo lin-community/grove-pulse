@@ -33,7 +33,11 @@ hit in actual source or tests; nothing is speculative. Suggestions target `grove
   we added `EnsureIntIfPresent`/`EnsureBoolIfPresent` helpers that call `cfg.Int`/
   `cfg.Bool` first and wrap failures as `.InvalidConfig`. CLI flags also always carry
   their default string, so there is no built-in "flag was not provided" signal to let
-  `output.format` from config act as a default.
+  `output.format` from config/env act as a default. The showcase resolves this at the
+  app layer: `demo`/`check` `--format` now defaults to `""`, and `RunDemo`/`RunCheck`
+  fall back to `cfg.format` when the raw flag is empty, yielding CLI > env >
+  `pulse.toml` > `targz` (with lowercase normalization and validation); a grove-level
+  "was this flag explicitly provided" signal would still make this cleaner.
 - **Suggestion for 0.3.0**: Provide `Config.WithEnvPrefix(prefix)` backed by an
   environment snapshot, typed accessors that distinguish missing vs invalid
   (e.g. `IntStrict` returning `.InvalidConfig`), and expose whether a CLI flag was

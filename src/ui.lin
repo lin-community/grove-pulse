@@ -24,6 +24,54 @@ pub struct DashboardData {
 	pub preflight: String = ""
 }
 
+pub fun UiSuccess(msg: String, useColor: Bool) -> String {
+	if useColor {
+		cli.Success(msg)
+	} else {
+		"✔ " + msg
+	}
+}
+
+pub fun UiWarn(msg: String, useColor: Bool) -> String {
+	if useColor {
+		cli.Warn(msg)
+	} else {
+		"⚠ " + msg
+	}
+}
+
+pub fun UiError(msg: String, useColor: Bool) -> String {
+	if useColor {
+		cli.Error(msg)
+	} else {
+		"✘ " + msg
+	}
+}
+
+pub fun UiInfo(msg: String, useColor: Bool) -> String {
+	if useColor {
+		cli.Info(msg)
+	} else {
+		"ℹ " + msg
+	}
+}
+
+pub fun UiMuted(msg: String, useColor: Bool) -> String {
+	if useColor {
+		cli.Muted(msg)
+	} else {
+		msg
+	}
+}
+
+pub fun UiBold(msg: String, useColor: Bool) -> String {
+	if useColor {
+		cli.Bold(msg)
+	} else {
+		msg
+	}
+}
+
 fun UiCellText(raw: String) -> String {
 	raw.Replace("\r", " ").Replace("\n", " ")
 }
@@ -44,10 +92,10 @@ fun UiHealthBar(pct: I64) -> String {
 
 /// Renders the full terminal dashboard with rounded panels, semantic statuses,
 /// aligned key/value rows, a rounded endpoint table, and a progress bar.
-pub fun RenderDashboard(d: DashboardData) -> String {
+pub fun RenderDashboard(d: DashboardData, useColor: Bool) -> String {
 	let healthyNow = d.metrics.failed == 0 && d.metrics.total > 0
-	let statusLine = if healthyNow { cli.Success("All " + d.metrics.total.ToString() + " endpoints healthy") } else { cli.Warn(d.metrics.failed.ToString() + " of " + d.metrics.total.ToString() + " endpoints unhealthy") }
-	let summaryPairs: List[cli.KeyVal] = [cli.KeyVal{ key: "title"; value: cli.Bold(d.title) }, cli.KeyVal{ key: "version"; value: d.version }, cli.KeyVal{ key: "status"; value: statusLine }, cli.KeyVal{ key: "generated"; value: d.generatedDisplay + " · " + d.timezone }, cli.KeyVal{ key: "rfc3339"; value: d.generatedAt }, cli.KeyVal{ key: "relative"; value: d.humanized }, cli.KeyVal{
+	let statusLine = if healthyNow { UiSuccess("All " + d.metrics.total.ToString() + " endpoints healthy", useColor) } else { UiWarn(d.metrics.failed.ToString() + " of " + d.metrics.total.ToString() + " endpoints unhealthy", useColor) }
+	let summaryPairs: List[cli.KeyVal] = [cli.KeyVal{ key: "title"; value: UiBold(d.title, useColor) }, cli.KeyVal{ key: "version"; value: d.version }, cli.KeyVal{ key: "status"; value: statusLine }, cli.KeyVal{ key: "generated"; value: d.generatedDisplay + " · " + d.timezone }, cli.KeyVal{ key: "rfc3339"; value: d.generatedAt }, cli.KeyVal{ key: "relative"; value: d.humanized }, cli.KeyVal{
 		key: "targets"
 		value: d.metrics.total.ToString() + " total · " + d.metrics.healthy.ToString() + " healthy · " + d.metrics.failed.ToString() + " failed"
 	}, cli.KeyVal{
@@ -55,12 +103,12 @@ pub fun RenderDashboard(d: DashboardData) -> String {
 		value: d.metrics.healthPct.ToString() + "%  " + UiHealthBar(d.metrics.healthPct)
 	}, cli.KeyVal{
 		key: "avg_latency"
-		value: cli.Info(d.metrics.avgLatencyMs.ToString() + " ms") + "  (max " + d.metrics.maxLatencyMs.ToString() + " ms)"
-	}, cli.KeyVal{ key: "fingerprint"; value: cli.Muted(d.fingerprint) }]
+		value: UiInfo(d.metrics.avgLatencyMs.ToString() + " ms", useColor) + "  (max " + d.metrics.maxLatencyMs.ToString() + " ms)"
+	}, cli.KeyVal{ key: "fingerprint"; value: UiMuted(d.fingerprint, useColor) }]
 	var top = cli.KeyValue(summaryPairs)
 	let rows: List[List[String]] = []
 	for r in d.results {
-		let state = if r.healthy { cli.Success("● Healthy") } else { cli.Error("● Unhealthy") }
+		let state = if r.healthy { UiSuccess("● Healthy", useColor) } else { UiError("● Unhealthy", useColor) }
 		let detail = if r.kind == .Json && r.healthy {
 			"service=" + r.service + " version=" + r.version
 		} else if r.healthy {
@@ -72,43 +120,43 @@ pub fun RenderDashboard(d: DashboardData) -> String {
 		rows.Push(row)
 	}
 	let table = cli.RenderTable(["Endpoint", "Health", "HTTP", "Latency", "Audit / Error"], rows)
-	let artifacts: List[cli.KeyVal] = [cli.KeyVal{ key: "out_dir"; value: d.outDir }, cli.KeyVal{ key: "card"; value: d.cardPath }, cli.KeyVal{ key: "report"; value: d.reportPath }, cli.KeyVal{ key: "bundle"; value: d.bundlePath }, cli.KeyVal{ key: "pubkey"; value: cli.Muted(d.pubKeyHex) }]
-	let verifyLine = if d.verifyOk { cli.Success("bundle verified: entries + SHA-256 + Ed25519 signature valid") } else { cli.Error("bundle verification failed") }
+	let artifacts: List[cli.KeyVal] = [cli.KeyVal{ key: "out_dir"; value: d.outDir }, cli.KeyVal{ key: "card"; value: d.cardPath }, cli.KeyVal{ key: "report"; value: d.reportPath }, cli.KeyVal{ key: "bundle"; value: d.bundlePath }, cli.KeyVal{ key: "pubkey"; value: UiMuted(d.pubKeyHex, useColor) }]
+	let verifyLine = if d.verifyOk { UiSuccess("bundle verified: entries + SHA-256 + Ed25519 signature valid", useColor) } else { UiError("bundle verification failed", useColor) }
 	var body = top + "\n\n"
 	body = body + cli.Divider("Endpoints", 72) + "\n"
 	body = body + table + "\n\n"
 	body = body + verifyLine
 	if d.mockBaseUrl.Len() > 0 {
-		body = body + "\n" + cli.Info("loopback mock " + d.mockBaseUrl + (if d.preflight.Len() > 0 { " · " + d.preflight } else { "" }))
+		body = body + "\n" + UiInfo("loopback mock " + d.mockBaseUrl + (if d.preflight.Len() > 0 { " · " + d.preflight } else { "" }), useColor)
 	}
-	body = body + "\n\n" + cli.Muted("Artifacts") + "\n" + cli.KeyValue(artifacts)
-	let panel = cli.PanelWith("Grove Pulse 巡检仪表盘", body, cli.PanelOptions{ width: 136; padding: 1; color: true })
-	panel + "\n" + cli.Success("Grove Pulse completed: " + d.metrics.healthy.ToString() + "/" + d.metrics.total.ToString() + " healthy · " + d.metrics.healthPct.ToString() + "%")
+	body = body + "\n\n" + UiMuted("Artifacts", useColor) + "\n" + cli.KeyValue(artifacts)
+	let panel = cli.PanelWith("Grove Pulse 巡检仪表盘", body, cli.PanelOptions{ width: 136; padding: 1; color: useColor })
+	panel + "\n" + UiSuccess("Grove Pulse completed: " + d.metrics.healthy.ToString() + "/" + d.metrics.total.ToString() + " healthy · " + d.metrics.healthPct.ToString() + "%", useColor)
 }
 
 /// Renders the `verify` subcommand success panel.
-pub fun RenderVerifyPanel(v: BundleVerification) -> String {
-	let pairs: List[cli.KeyVal] = [cli.KeyVal{ key: "status"; value: cli.Success("Verified") }, cli.KeyVal{ key: "format"; value: v.format }, cli.KeyVal{ key: "entries"; value: String.Join(v.entries, ", ") }, cli.KeyVal{ key: "title"; value: v.manifest.title }, cli.KeyVal{
+pub fun RenderVerifyPanel(v: BundleVerification, useColor: Bool) -> String {
+	let pairs: List[cli.KeyVal] = [cli.KeyVal{ key: "status"; value: UiSuccess("Verified", useColor) }, cli.KeyVal{ key: "format"; value: v.format }, cli.KeyVal{ key: "entries"; value: String.Join(v.entries, ", ") }, cli.KeyVal{ key: "title"; value: v.manifest.title }, cli.KeyVal{
 		key: "generated_at"
 		value: v.manifest.generatedAt + " (" + v.manifest.timezone + ")"
 	}, cli.KeyVal{
 		key: "targets"
 		value: v.manifest.targets.ToString() + " total · " + v.manifest.healthy.ToString() + " healthy · " + v.manifest.failed.ToString() + " failed · " + v.manifest.healthPct.ToString() + "%"
 	}, cli.KeyVal{ key: "pubkey"; value: v.pubKeyHex }, cli.KeyVal{ key: "manifest_sha256"; value: v.manifestSha256 }, cli.KeyVal{ key: "report_sha256"; value: v.reportSha256 }, cli.KeyVal{ key: "card_sha256"; value: v.cardSha256 }]
-	cli.Panel("Bundle Verification", cli.KeyValue(pairs)) + "\n" + cli.Success("archive layout, per-file SHA-256, and Ed25519 signature verified")
+	cli.PanelWith("Bundle Verification", cli.KeyValue(pairs), cli.PanelOptions{ color: useColor }) + "\n" + UiSuccess("archive layout, per-file SHA-256, and Ed25519 signature verified", useColor)
 }
 
 /// Renders the `verify` subcommand failure panel (caller returns exit code 1).
-pub fun RenderVerifyFailure(message: String) -> String {
-	let pairs: List[cli.KeyVal] = [cli.KeyVal{ key: "status"; value: cli.Error("Failed") }, cli.KeyVal{ key: "error"; value: message }]
-	cli.Panel("Bundle Verification", cli.KeyValue(pairs)) + "\n" + cli.Error("verification failed")
+pub fun RenderVerifyFailure(message: String, useColor: Bool) -> String {
+	let pairs: List[cli.KeyVal] = [cli.KeyVal{ key: "status"; value: UiError("Failed", useColor) }, cli.KeyVal{ key: "error"; value: message }]
+	cli.PanelWith("Bundle Verification", cli.KeyValue(pairs), cli.PanelOptions{ color: useColor }) + "\n" + UiError("verification failed", useColor)
 }
 
 /// Renders the `seal` AEAD round-trip summary.
-pub fun RenderSealPanel(s: SealResult) -> String {
-	let pairs: List[cli.KeyVal] = [cli.KeyVal{ key: "status"; value: cli.Success("sealed + opened") }, cli.KeyVal{ key: "algorithm"; value: "XChaCha20-Poly1305" }, cli.KeyVal{ key: "key_hex"; value: s.keyHex }, cli.KeyVal{ key: "token"; value: s.token }, cli.KeyVal{ key: "plaintext"; value: s.plaintext }, cli.KeyVal{
+pub fun RenderSealPanel(s: SealResult, useColor: Bool) -> String {
+	let pairs: List[cli.KeyVal] = [cli.KeyVal{ key: "status"; value: UiSuccess("sealed + opened", useColor) }, cli.KeyVal{ key: "algorithm"; value: "XChaCha20-Poly1305" }, cli.KeyVal{ key: "key_hex"; value: s.keyHex }, cli.KeyVal{ key: "token"; value: s.token }, cli.KeyVal{ key: "plaintext"; value: s.plaintext }, cli.KeyVal{
 		key: "round_trip"
-		value: if s.roundTripOk { cli.Success("ok") } else { cli.Error("failed") }
+		value: if s.roundTripOk { UiSuccess("ok", useColor) } else { UiError("failed", useColor) }
 	}]
-	cli.PanelWith("AEAD Seal", cli.KeyValue(pairs), cli.PanelOptions{ width: 140; padding: 1; color: true })
+	cli.PanelWith("AEAD Seal", cli.KeyValue(pairs), cli.PanelOptions{ width: 140; padding: 1; color: useColor })
 }

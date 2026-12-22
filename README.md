@@ -50,7 +50,7 @@ pulse.toml + PULSE_* env
         ├── grove.tmpl        ──► report.html (CompileWith + immutable Context.With*, auto-escape)
         ├── grove.archive     ──► tar.gz / zip (PackBytes / UnpackBytes / ListEntries / ExtractOptions.Default)
         ├── grove.crypto      ──► manifest SHA-256 + Ed25519 signature + AEAD seal (ConstantTimeEqual)
-        ├── grove.testing     ──► 8 end-to-end/adversarial tests (Eq/Ne/Contains/StartsWith/ErrKind/Ok/TempWorkspace/AssertSnapshot)
+        ├── grove.testing     ──► 10 end-to-end/adversarial tests (Eq/Ne/Contains/StartsWith/ErrKind/Ok/TempWorkspace/AssertSnapshot)
         └── grove.cli         ──► app/5 subcommands + rounded terminal dashboard (Panel/KeyValue/Divider/RenderTable/colors)
 ```
 
@@ -75,7 +75,8 @@ pulse.toml + PULSE_* env
 
 Captured with `NO_COLOR=1` so it is copy-paste friendly (without `NO_COLOR` the same
 panel and semantic status lines are colorized; setting `NO_COLOR` disables all ANSI
-cleanly):
+cleanly). The same suppression applies via config `[ui] color = false` or
+`PULSE_UI__COLOR=false`:
 
 ```text
 $LIN run . -- demo --out out --format targz
@@ -148,14 +149,21 @@ duplicate archive entries and missing required files are rejected too.
 
 Copy `pulse.example.toml` to `pulse.toml` and edit `[output]`, `[probe]`, `[ui]`, and
 `[[targets]]`. Precedence is: built-in defaults < `pulse.toml` < `PULSE_*`
-environment. Nested paths use `PULSE_` + uppercase segments joined by `__` (single
-`_` fallback), for example:
+environment < explicit CLI flags (`demo`/`check` `--format`). Nested paths use
+`PULSE_` + uppercase segments joined by `__` (single `_` fallback), for example:
 
 ```bash
 PULSE_PROBE__TIMEOUT_MS=1500 \
 PULSE_OUTPUT__FORMAT=zip \
 $LIN run . -- check --out out-check
 ```
+
+`output.format` accepts `targz` or `zip`, is trimmed/lowercased, and is validated;
+with `PULSE_OUTPUT__FORMAT=zip` and no `--format` flag, `demo`/`check` write
+`pulse-bundle.zip` (not `.tar.gz`), while an explicit `--format targz` still overrides
+environment and TOML. `[ui] color = false` or `PULSE_UI__COLOR=false` disables all
+ANSI terminal styling exactly like `NO_COLOR=1` (default remains colored when
+`NO_COLOR` is unset).
 
 `check` probes the configured targets; `card` renders a 960×480 PNG from sample
 metrics. Invalid TOML or semantic values (bad timeout, format, target URL/kind, bad
@@ -184,6 +192,8 @@ Coverage groups in `src/pulse_test.lin`:
 6. `TestCardRender960x480ZeroCopyCanvas` — 0 targets, normal, all-failed, extreme latency safely render 960×480 PNGs.
 7. `TestSealSubcommandAeadRoundTripAndVerifyCliExitCodes` — AEAD round-trip/tamper and `verify` exit codes 0/1/2.
 8. `TestSnapshotReportSummaryStability` — fixed timestamp/metrics deterministic report summary via `gt.AssertSnapshot`.
+9. `TestEnvOutputFormatZipProducesZipBundle` — `PULSE_OUTPUT__FORMAT=zip` without `--format` writes and verifies `pulse-bundle.zip`; explicit `--format targz` overrides env.
+10. `TestConfigUiColorFalseDisablesAnsi` — `PULSE_UI__COLOR=false` and `[ui] color = false` remove all ANSI across demo/verify/seal while default color stays enabled.
 
 ## Known Notes & Friction
 

@@ -1,6 +1,8 @@
 # Example configuration for grove-pulse.
 # Everything here is optional; missing files or keys fall back to defaults.
 #
+# Precedence: defaults < this file < PULSE_* env < explicit CLI flags
+# (demo/check --format overrides output.format).
 # Environment overrides use the PULSE_ prefix and uppercase dotted paths joined
 # with "__" (single "_" is accepted as a fallback separator):
 #   PULSE_PROBE__TIMEOUT_MS=1500
