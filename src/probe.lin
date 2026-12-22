@@ -3,6 +3,8 @@
 import grove.datetime
 import grove.err
 import grove.html
+// Aliased as `gh` so `grove.http` types cannot collide with transitive dependency `std.http`
+// (e.g. `ServerOptions` in `grove.testing`'s `http_mock.lin`).
 import grove.http as gh
 import grove.limits
 import grove.testing as gt
@@ -58,12 +60,12 @@ fun BuildHttpClient(cfg: LimitsConfig) -> gh.Client ! err.GroveError {
 	gh.Client.New(opts)
 }
 
-/// One-line GET helper over `grove.gh.GetText`.
+/// One-line GET helper over `grove.http.GetText`.
 pub fun GetTextDefault(url: String) -> String ! err.GroveError {
 	gh.GetText(url)
 }
 
-/// One-line JSON GET helper over `grove.gh.GetJson`.
+/// One-line JSON GET helper over `grove.http.GetJson`.
 pub fun GetJsonDefault(url: String) -> json.JsonValue ! err.GroveError {
 	gh.GetJson(url)
 }
