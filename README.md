@@ -3,14 +3,14 @@
 **grove-pulse** is a pure-Lin site health prober, 960×480 PNG status-card renderer,
 offline HTML dashboard generator, and Ed25519-signed archive bundler. It is the
 flagship dogfood showcase that exercises **all 12 core `grove` modules** through the
-**`grove 0.3.0`-quality APIs** on **`Lin 0.20.2`** in real production roles — no demo
+**`grove >= 0.3.3`** on **`Lin 0.20.2`** in real production roles — no demo
 stubs, no single-file monolith, and no external network required to run the built-in
 loopback demo.
 
 - Pure Lin: zero `std.ffi`, `@Extern`, `@Link`, `curl`, `stty`, atomic spinlocks, or String range slicing in non-test source.
 - Built and verified with the official isolated Lin `0.20.2` toolchain (`lin >=0.20.2`),
-  against the local `../../grove` path dependency (`grove 0.3.0`-quality APIs; `lin.lock`
-  committed with 18 registry dependencies including `font`/`router`, no `zip`).
+  against the pure-registry `lin-community/grove` dependency (`grove >= 0.3.3`; `lin.lock`
+  committed with 19 pure-registry dependencies including `grove`, `font`, and `router`).
 - Official Lin blue-cyan visual identity (`#29A8FF → #007ACC` / `#005A9E`) on the status
   card and HTML report, including the official "L" mark and favicon.
 - One command prints a rounded terminal dashboard and writes `status-card.png`,
@@ -206,7 +206,7 @@ Coverage groups in `src/pulse_test.lin`:
 ## Known Notes & Friction
 
 - All 7 cross-module friction items from the original build are resolved against the
-  `grove 0.3.0`-quality APIs (`cli.RunArgsWithOut`/`Matches.Provided`, `config.*Strict`,
+  `grove >= 0.3.3` APIs (`cli.RunArgsWithOut`/`Matches.Provided`, `config.*Strict`,
   `img.DrawAsciiText`/TrueType, `html` RCDATA, `crypto` hex helpers,
   `archive.ParseFormat`/`Name`, `testing.LoopbackServer`, `tmpl.Value.FromMap/FromStrMap/FromList`);
   see [`FRICTION_LOG.md`](FRICTION_LOG.md) for the 7/7 resolution ledger and remaining
@@ -214,7 +214,6 @@ Coverage groups in `src/pulse_test.lin`:
 - `ISSUE-045` (aliased `stdtest.Test` discovery) was fixed in Lin `0.20.0`; the showcase
   now imports only `import std.testing as stdtest` and all 10 tests are discovered and pass
   (both normal and `--race`) with no duplicate-import workaround.
-- `lin.lock` is committed for the local path dependency to `../../grove` (18 registry
-  packages, including `font` and `router`, no `zip`); `lin.toml` will switch to the indexed
-  package once `grove 0.3.0` is registered.
+- `lin.lock` is committed with 19 pure-registry packages (including `lin-community/grove >= 0.3.3`,
+  `font`, and `router`; zero local `path` dependencies).
 - License: Apache-2.0 (see `LICENSE`).
