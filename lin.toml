@@ -1,7 +1,7 @@
 [package]
 name = "grove-pulse"
 version = "0.1.0"
-lin = ">=0.20.2"
+lin = ">=0.21.0"
 entry = "src"
 description = "Flagship pure-Lin dogfood showcase uniting all 12 grove modules (grove >= 0.3.3) on Lin 0.20.2: site health prober, official-branded Canvas PNG status card, HTML report, and Ed25519-signed archive bundler."
 description_zh = "基于 Lin 0.20.2 与 grove >= 0.3.3 串联全部 12 个 grove 模块的纯 Lin 旗舰标杆示例：站点健康巡检、官方品牌视觉 Canvas PNG 状态卡、HTML 仪表盘报告与 Ed25519 签名归档打包器。"
