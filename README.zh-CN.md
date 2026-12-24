@@ -1,16 +1,16 @@
 # grove-pulse · 纯 Lin Dogfood 旗舰示例
 
 **grove-pulse** 是一个纯 Lin 编写的站点健康巡检、960×480 PNG 状态卡渲染、离线 HTML
-仪表盘报告生成与 Ed25519 签名归档打包工具。它作为旗舰 Dogfood 示例，在 **`Lin 0.20.2`**
-上通过 **`grove >= 0.3.3`** 让全部 **12 个核心 `grove` 模块** 都承担真实生产
-职责——不是拼凑示例、不是单文件巨石，而且内置同进程回环模拟站点，演示无需任何外网即可
-跑通。
+仪表盘报告生成与 Ed25519 签名归档打包工具。它作为旗舰 Dogfood 示例，在 **`Lin 0.21.0`**
+上通过 **`grove >= 0.5.1`**、**`draw2d >= 0.2.0`** 与 **`image >= 0.2.2`** 让全部
+**11 个核心 `grove` 模块** 与独立绘图/图像库都承担真实生产职责——不是拼凑示例、不是单文件
+巨石，而且内置同进程回环模拟站点，演示无需任何外网即可跑通。
 
 - 100% 纯 Lin：非测试源码零 `std.ffi`、`@Extern`、`@Link`、`curl`、`stty`、原子自旋锁与
   String 范围切片。
-- 使用官方隔离 Lin `0.20.2` 工具链验证（`lin >=0.20.2`），使用纯 registry 依赖
-  `lin-community/grove`（`grove >= 0.3.3`；`lin.lock` 已提交，含 `grove`、`font`、`router` 共 19 个
-  registry 依赖，零本地 `path` 依赖）。
+- 使用官方隔离 Lin `0.21.0` 工具链验证（`lin >=0.21.0`），使用纯 registry 依赖
+  `lin-community/grove >= 0.5.1`、`lin-community/draw2d >= 0.2.0` 与
+  `lin-community/image >= 0.2.2`（`lin.lock` 已提交，含 19 个 registry 依赖，零本地 `path` 依赖）。
 - 状态卡与 HTML 报告采用 Lin 官方蓝青视觉语言（`#29A8FF → #007ACC` / `#005A9E`），并
   包含官方 "L" 标识与 favicon。
 - 一条命令即可打印圆角终端仪表盘，并落盘 `status-card.png`、`report.html`、签名归档
@@ -20,7 +20,7 @@
 
 ```bash
 # 在 showcase/grove-pulse 目录；按需调整 LIN_HOME 到你的 Lin 工具链根目录
-export LIN_HOME="$(cd ../.. && pwd)/lin/.lin/toolchains/0.20.2"
+export LIN_HOME="$(cd ../.. && pwd)/lin/.lin/toolchains/0.21.0"
 LIN="$LIN_HOME/bin/lin"
 
 $LIN fetch .
@@ -50,7 +50,7 @@ pulse.toml + PULSE_* 环境变量
         │       ▼
         │   ProbeResult[] ──► Metrics
         │
-        ├── grove.img.Canvas ──► 960×480 status-card.png（官方配色 + DrawAsciiText + Logo，零拷贝 IntoImage）
+        ├── draw2d.CanvasRgba + image.EncodePng ──► 960×480 status-card.png（官方配色 + 5×7 DrawText + Logo）
         ├── grove.tmpl        ──► report.html（CompileWith + Value.FromMap/FromStrMap/FromList + 内联 SVG + 自动转义）
         ├── grove.archive     ──► tar.gz / zip（ParseFormat / ArchiveFormat.Name / PackBytes / UnpackBytes / ListEntries）
         ├── grove.crypto      ──► 清单 SHA-256 + Ed25519 SignHex/VerifyHex/PublicKeyHex + AEAD seal（ConstantTimeEqual）
@@ -69,7 +69,7 @@ pulse.toml + PULSE_* 环境变量
 | `grove.http` | 真实回环 HTTP 巡检与一行式预检 | `Client.New(ClientOptions)`, `Request`, `TimeoutMs`, `Send`, `GetText`, `GetJson` |
 | `grove.html` | RCDATA title/textarea 的 HTML SEO 审计：标题、meta 描述、h1、链接清单 | `ParseWith`, `Document.Title`, `SelectOne("meta[name=description]")`, `Select("h1")`, `Select("a[href]")` |
 | `grove.datetime` | RFC 3339 时间戳、固定时区偏移、相对时间与耗时 Span | `NowUtc`, `Offset.Parse`, `WithOffset`, `FormatRfc3339`, `Format`, `Humanize`, `Span.Between` |
-| `grove.img` | 全程 Canvas 原地绘制 960×480 官方品牌状态卡 | `Canvas.NewWith`, `FillLinearGradient`, `FillRoundedRect`, `DrawLineAA`, `DrawCircleAA`, `DrawAsciiText`, `MeasureAsciiText`, `IntoImage`, `Encode(.Png)`, `DecodeWith` |
+| `draw2d` + `image` | 全程 `draw2d.CanvasRgba` 原地绘制 960×480 官方品牌状态卡并经 `image` 编解码 PNG | `CanvasRgba.NewFilled`, `FillRoundedRectAA`, `BlendRect`, `DrawLineAA`, `FillCircleAA`, `DrawText`, `TextWidth`, `Pixels`, `Image.FromPixels`, `EncodePng`, `DecodePng` |
 | `grove.tmpl` | 响应式离线暗色 HTML 报告：内联 SVG 徽标/favicon，默认自动转义防 XSS | `Template.CompileWith`, `Value.FromMap`, `Value.FromStrMap`, `Value.FromList`, `Context.New().WithStr/WithInt/WithFloat/WithBool/WithValue`, `Render` |
 | `grove.crypto` | SHA-256 清单、Ed25519 签名验签、AEAD 往返封装 | `Sha256Hex`, `Sha256Text`, `GenerateSigningKey`, `SignHex`, `VerifyHex`, `PublicKeyHex`, `HexEncode`, `HexDecode`, `GenerateKey`, `EncryptText`, `DecryptText`, `ConstantTimeEqual` |
 | `grove.archive` | 安全打包/解包/列目/格式解析 `.tar.gz` 与 `.zip` | `ParseFormat`, `ArchiveFormat.Name`, `PackBytes`, `UnpackBytes`, `ListEntries`, `ExtractOptions.Default`, `DetectFormat`, `ArchiveEntry` |
@@ -198,10 +198,10 @@ $LIN test --no-cache --race .
 
 ## 已知说明与真实摩擦
 
-- 初始构建遇到的 7 条跨模块摩擦已全部通过 `grove >= 0.3.3` API 消除（`cli.RunArgsWithOut`/`Matches.Provided`、`config.*Strict`、`img.DrawAsciiText`/TrueType、`html` RCDATA、`crypto` hex 助手、`archive.ParseFormat`/`Name`、`testing.LoopbackServer`、`tmpl.Value.FromMap/FromStrMap/FromList`）；详见 [`FRICTION_LOG.md`](FRICTION_LOG.md) 的 7/7 清零记录与剩余建议。
+- 初始构建遇到的 7 条跨模块摩擦已全部通过 `grove >= 0.5.1` API 消除（`cli.RunArgsWithOut`/`Matches.Provided`、`config.*Strict`、`draw2d` 5×7 点阵字 + `image` PNG 编解码、`html` RCDATA、`crypto` hex 助手、`archive.ParseFormat`/`Name`、`testing.LoopbackServer`、`tmpl.Value.FromMap/FromStrMap/FromList`）；详见 [`FRICTION_LOG.md`](FRICTION_LOG.md) 的 7/7 清零记录与剩余建议。
 - `ISSUE-045`（别名 `stdtest.Test` 测试发现 0 个）已由 Lin `0.20.0` 修复；本仓现仅保留
   `import std.testing as stdtest`，全部 10 组测试均正常发现并通过（常规与 `--race`），已无
   双导入 workaround。
-- `lin.lock` 已提交并锁定 19 个纯 registry 包（含 `lin-community/grove >= 0.3.3`、`font`、
-  `router`，零本地 `path` 依赖）。
+- `lin.lock` 已提交并锁定 19 个纯 registry 包（含 `lin-community/grove >= 0.5.1`、`draw2d >= 0.2.0`、
+  `image >= 0.2.2`，零本地 `path` 依赖）。
 - 许可证：Apache-2.0（见 `LICENSE`）。

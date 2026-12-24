@@ -1,99 +1,127 @@
-//! 960x480 dark status card renderer built exclusively on `grove.img.Canvas`.
-//! Uses the official Lin blue-cyan palette, crisp built-in ASCII bitmap text, and a
+//! 960x480 dark status card renderer built on `draw2d.CanvasRgba` and encoded via `image.EncodePng`.
+//! Uses the official Lin blue-cyan palette, crisp built-in 5x7 ASCII bitmap text, and a
 //! scaled official Lin logo badge (`Powered by Lin & Grove`) drawn via Canvas geometry.
-//! Every shape is drawn in place; the buffer is transferred once with `IntoImage`.
 
+import draw2d
 import grove.err
-import grove.img
-import grove.limits
+import image
 
 pub const CARD_WIDTH: I64 = 960
 pub const CARD_HEIGHT: I64 = 480
 
 // Official Lin brand palette: #29A8FF -> #007ACC and #005A9E accents.
-fun CardLinCyan() -> img.Color {
-	img.Color.Rgb(41, 168, 255)
+fun CardLinCyan() -> U32 {
+	draw2d.Rgb(41, 168, 255)
 }
 
-fun CardLinBlue() -> img.Color {
-	img.Color.Rgb(0, 122, 204)
+fun CardLinBlue() -> U32 {
+	draw2d.Rgb(0, 122, 204)
 }
 
-fun CardLinNavy() -> img.Color {
-	img.Color.Rgb(0, 90, 158)
+fun CardLinNavy() -> U32 {
+	draw2d.Rgb(0, 90, 158)
 }
 
-fun CardBgTop() -> img.Color {
-	img.Color.Rgb(9, 17, 32)
+fun CardBgTop() -> U32 {
+	draw2d.Rgb(9, 17, 32)
 }
 
-fun CardBgBottom() -> img.Color {
-	img.Color.Rgb(17, 34, 64)
+fun CardBgBottom() -> U32 {
+	draw2d.Rgb(17, 34, 64)
 }
 
-fun CardPanelFill() -> img.Color {
-	img.Color.Rgba(17, 34, 64, 238)
+fun CardPanelFill() -> U32 {
+	draw2d.Rgba(17, 34, 64, 238)
 }
 
-fun CardPanelDeep() -> img.Color {
-	img.Color.Rgba(11, 22, 42, 232)
+fun CardPanelDeep() -> U32 {
+	draw2d.Rgba(11, 22, 42, 232)
 }
 
-fun CardPanelBorder() -> img.Color {
-	img.Color.Rgba(41, 168, 255, 70)
+fun CardPanelBorder() -> U32 {
+	draw2d.Rgba(41, 168, 255, 70)
 }
 
-fun CardRowFill() -> img.Color {
-	img.Color.Rgba(8, 17, 34, 210)
+fun CardRowFill() -> U32 {
+	draw2d.Rgba(8, 17, 34, 210)
 }
 
-fun CardGrid() -> img.Color {
-	img.Color.Rgba(41, 168, 255, 42)
+fun CardGrid() -> U32 {
+	draw2d.Rgba(41, 168, 255, 42)
 }
 
-fun CardTrack() -> img.Color {
-	img.Color.Rgba(41, 168, 255, 46)
+fun CardTrack() -> U32 {
+	draw2d.Rgba(41, 168, 255, 46)
 }
 
-fun CardGreen() -> img.Color {
-	img.Color.Rgb(34, 197, 94)
+fun CardGreen() -> U32 {
+	draw2d.Rgb(34, 197, 94)
 }
 
-fun CardAmber() -> img.Color {
-	img.Color.Rgb(245, 158, 11)
+fun CardAmber() -> U32 {
+	draw2d.Rgb(245, 158, 11)
 }
 
-fun CardRed() -> img.Color {
-	img.Color.Rgb(239, 68, 68)
+fun CardRed() -> U32 {
+	draw2d.Rgb(239, 68, 68)
 }
 
-fun CardText() -> img.Color {
-	img.Color.Rgb(234, 244, 255)
+fun CardText() -> U32 {
+	draw2d.Rgb(234, 244, 255)
 }
 
-fun CardTextDim() -> img.Color {
-	img.Color.Rgba(139, 166, 200, 220)
+fun CardTextDim() -> U32 {
+	draw2d.Rgb(139, 166, 200)
 }
 
-fun CardBadgeText() -> img.Color {
-	img.Color.Rgb(6, 18, 31)
+fun CardTopSubText() -> U32 {
+	draw2d.Rgb(220, 240, 255)
 }
 
-fun CardGlow(c: img.Color, alpha: U8) -> img.Color {
-	img.Color.Rgba(c.r, c.g, c.b, alpha)
+fun CardBadgeText() -> U32 {
+	draw2d.Rgb(6, 18, 31)
 }
 
-fun CardLerp(a: U8, b: U8, num: I64, den: I64) -> U8 {
-	if den <= 0 { return a }
+fun CardGlow(c: U32, alpha: U8) -> U32 {
+	draw2d.Rgba(draw2d.RgbaToR(c) as I64, draw2d.RgbaToG(c) as I64, draw2d.RgbaToB(c) as I64, alpha as I64)
+}
+
+fun CardLerp(a: U8, b: U8, num: I64, den: I64) -> I64 {
+	if den <= 0 { return a as I64 }
 	let v = a as I64 + (b as I64 - a as I64) * num / den
-	let clamped = if v < 0 {
+	if v < 0 {
 		0
 	} else if v > 255 {
 		255
 	} else {
 		v
 	}
-	clamped as U8
+}
+
+fun CardLerpColor(start: U32, end: U32, num: I64, den: I64) -> U32 {
+	let r = CardLerp(draw2d.RgbaToR(start), draw2d.RgbaToR(end), num, den)
+	let g = CardLerp(draw2d.RgbaToG(start), draw2d.RgbaToG(end), num, den)
+	let b = CardLerp(draw2d.RgbaToB(start), draw2d.RgbaToB(end), num, den)
+	draw2d.Rgb(r, g, b)
+}
+
+fun CardFillLinearGradient(var c: draw2d.CanvasRgba, x: I64, y: I64, w: I64, h: I64, start: U32, end: U32, horizontal: Bool) {
+	if w <= 0 || h <= 0 { return }
+	if horizontal {
+		let den = if w > 1 { w - 1 } else { 1 }
+		var col: I64 = 0
+		for col < w {
+			c.VLine(x + col, y, h, CardLerpColor(start, end, col, den))
+			col += 1
+		}
+	} else {
+		let den = if h > 1 { h - 1 } else { 1 }
+		var row: I64 = 0
+		for row < h {
+			c.HLine(x, y + row, w, CardLerpColor(start, end, row, den))
+			row += 1
+		}
+	}
 }
 
 fun CardCornerInside(dxEdge: I64, dyEdge: I64, r: I64) -> Bool {
@@ -121,7 +149,7 @@ fun CardInRounded(px: I64, py: I64, x: I64, y: I64, w: I64, h: I64, r: I64) -> B
 	true
 }
 
-fun CardFillRoundedGradient(var c: img.Canvas, x: I64, y: I64, w: I64, h: I64, r: I64, start: img.Color, end: img.Color, vertical: Bool) {
+fun CardFillRoundedGradient(var c: draw2d.CanvasRgba, x: I64, y: I64, w: I64, h: I64, r: I64, start: U32, end: U32, vertical: Bool) {
 	if w <= 0 || h <= 0 { return }
 	let rightEdge = x + w - 1
 	let bottomEdge = y + h - 1
@@ -140,8 +168,7 @@ fun CardFillRoundedGradient(var c: img.Canvas, x: I64, y: I64, w: I64, h: I64, r
 				} else {
 					pos
 				}
-				let color = img.Color.Rgb(CardLerp(start.r, end.r, t, den), CardLerp(start.g, end.g, t, den), CardLerp(start.b, end.b, t, den))
-				c.SetPixel(px, py, color)
+				c.SetPixel(px, py, CardLerpColor(start, end, t, den))
 			}
 			px += 1
 		}
@@ -152,7 +179,7 @@ fun CardFillRoundedGradient(var c: img.Canvas, x: I64, y: I64, w: I64, h: I64, r
 /// Draws the official Lin logo (two rounded gradient bars from `lin/site/assets/logo.svg`)
 /// scaled from its 64x64 viewBox: vertical bar x=14,y=10,w=12,h=44,rx=2 with
 /// #29A8FF->#007ACC, horizontal bar x=30,y=42,w=20,h=12,rx=2 with #005A9E->#007ACC.
-fun CardDrawLinLogo(var c: img.Canvas, ox: I64, oy: I64, size: I64) {
+fun CardDrawLinLogo(var c: draw2d.CanvasRgba, ox: I64, oy: I64, size: I64) {
 	let vx = ox + 14 * size / 64
 	let vy = oy + 10 * size / 64
 	let vw = 12 * size / 64
@@ -167,22 +194,22 @@ fun CardDrawLinLogo(var c: img.Canvas, ox: I64, oy: I64, size: I64) {
 	CardFillRoundedGradient(var c, hx, hy, hw, hh, hrx, CardLinNavy(), CardLinBlue(), false)
 }
 
-fun CardCenteredText(var c: img.Canvas, centerX: I64, y: I64, text: String, scale: I64, color: img.Color) {
-	let w = img.MeasureAsciiText(text, scale).0
-	c.DrawAsciiText(centerX - w / 2, y, text, scale, color)
+fun CardCenteredText(var c: draw2d.CanvasRgba, centerX: I64, y: I64, text: String, scale: I64, color: U32) {
+	let w = draw2d.TextWidth(text, scale)
+	c.DrawText(centerX - w / 2, y, text, color, scale)
 }
 
-fun CardRightText(var c: img.Canvas, rightX: I64, y: I64, text: String, scale: I64, color: img.Color) {
-	let w = img.MeasureAsciiText(text, scale).0
-	c.DrawAsciiText(rightX - w, y, text, scale, color)
+fun CardRightText(var c: draw2d.CanvasRgba, rightX: I64, y: I64, text: String, scale: I64, color: U32) {
+	let w = draw2d.TextWidth(text, scale)
+	c.DrawText(rightX - w, y, text, color, scale)
 }
 
-fun CardFitText(var c: img.Canvas, x: I64, y: I64, maxWidth: I64, text: String, preferredScale: I64, color: img.Color) {
+fun CardFitText(var c: draw2d.CanvasRgba, x: I64, y: I64, maxWidth: I64, text: String, preferredScale: I64, color: U32) {
 	var scale = preferredScale
-	for scale > 1 && img.MeasureAsciiText(text, scale).0 > maxWidth {
+	for scale > 1 && draw2d.TextWidth(text, scale) > maxWidth {
 		scale -= 1
 	}
-	c.DrawAsciiText(x, y, text, scale, color)
+	c.DrawText(x, y, text, color, scale)
 }
 
 fun CardIsAsciiPrintable(s: String) -> Bool {
@@ -210,52 +237,52 @@ fun CardOverallLabel(m: Metrics) -> String {
 	"WARN"
 }
 
-fun CardOverallColor(m: Metrics) -> img.Color {
+fun CardOverallColor(m: Metrics) -> U32 {
 	if m.total > 0 && m.healthy == m.total { return CardGreen() }
 	if m.total > 0 && m.healthy == 0 { return CardRed() }
 	CardAmber()
 }
 
-fun CardBadge(var c: img.Canvas, x: I64, y: I64, w: I64, h: I64, text: String, fill: img.Color) {
-	c.FillRoundedRect(x, y, w, h, h / 2, fill)
+fun CardBadge(var c: draw2d.CanvasRgba, x: I64, y: I64, w: I64, h: I64, text: String, fill: U32) {
+	c.FillRoundedRectAA(x as F64, y as F64, w as F64, h as F64, (h / 2) as F64, fill)
 	let textScale = if text.Len() <= 4 { 2 } else { 1 }
 	let textH = 7 * textScale
 	CardCenteredText(var c, x + w / 2, y + (h - textH) / 2, text, textScale, CardBadgeText())
 }
 
-fun CardDrawTopBar(var c: img.Canvas, metrics: Metrics) {
-	c.FillLinearGradient(0, 0, CARD_WIDTH, 80, CardLinCyan(), CardLinBlue(), true)
-	c.FillRect(0, 80, CARD_WIDTH, 1, img.Color.Rgba(41, 168, 255, 130))
+fun CardDrawTopBar(var c: draw2d.CanvasRgba, metrics: Metrics) {
+	CardFillLinearGradient(var c, 0, 0, CARD_WIDTH, 80, CardLinCyan(), CardLinBlue(), true)
+	c.BlendRect(0, 80, CARD_WIDTH, 1, draw2d.Rgba(41, 168, 255, 130))
 
 	// Left brand pill with the official "L" mark.
-	c.FillRoundedRect(20, 18, 44, 44, 12, img.Color.Rgba(7, 15, 30, 205))
+	c.FillRoundedRectAA(20.0, 18.0, 44.0, 44.0, 12.0, draw2d.Rgba(7, 15, 30, 205))
 	CardDrawLinLogo(var c, 26, 24, 32)
-	c.DrawAsciiText(76, 17, "GROVE PULSE", 3, img.Color.Rgb(255, 255, 255))
-	c.DrawAsciiText(78, 49, "PURE-LIN HEALTH MONITOR", 1, img.Color.Rgba(255, 255, 255, 215))
+	c.DrawText(76, 17, "GROVE PULSE", draw2d.Rgb(255, 255, 255), 3)
+	c.DrawText(78, 49, "PURE-LIN HEALTH MONITOR", CardTopSubText(), 1)
 
 	// Right corner badge: official "L" + Powered by Lin & Grove.
-	c.FillRoundedRect(712, 20, 224, 40, 20, img.Color.Rgba(7, 15, 30, 190))
+	c.FillRoundedRectAA(712.0, 20.0, 224.0, 40.0, 20.0, draw2d.Rgba(7, 15, 30, 190))
 	CardDrawLinLogo(var c, 722, 24, 32)
-	c.DrawAsciiText(762, 37, "POWERED BY LIN & GROVE", 1, img.Color.Rgb(234, 244, 255))
+	c.DrawText(762, 37, "POWERED BY LIN & GROVE", draw2d.Rgb(234, 244, 255), 1)
 
 	// Subtle semantic status light on the bar.
 	let statusColor = CardOverallColor(metrics)
-	c.DrawCircleAA(944.0, 40.0, 9.0, CardGlow(statusColor, 60 as U8))
-	c.DrawCircleAA(944.0, 40.0, 5.0, statusColor)
+	c.FillCircleAA(944.0, 40.0, 9.0, CardGlow(statusColor, 60 as U8))
+	c.FillCircleAA(944.0, 40.0, 5.0, statusColor)
 }
 
-fun CardKpi(var c: img.Canvas, x: I64, y: I64, accent: img.Color, label: String, value: String, sub: String) {
+fun CardKpi(var c: draw2d.CanvasRgba, x: I64, y: I64, accent: U32, label: String, value: String, sub: String) {
 	let w: I64 = 288
 	let h: I64 = 124
-	c.FillRoundedRect(x - 1, y - 1, w + 2, h + 2, 19, CardPanelBorder())
-	c.FillRoundedRect(x, y, w, h, 18, CardPanelFill())
-	c.FillRoundedRect(x + 20, y + 18, 56, 4, 2, accent)
-	c.DrawAsciiText(x + 20, y + 34, label, 2, CardTextDim())
+	c.FillRoundedRectAA((x - 1) as F64, (y - 1) as F64, (w + 2) as F64, (h + 2) as F64, 19.0, CardPanelBorder())
+	c.FillRoundedRectAA(x as F64, y as F64, w as F64, h as F64, 18.0, CardPanelFill())
+	c.FillRoundedRectAA((x + 20) as F64, (y + 18) as F64, 56.0, 4.0, 2.0, accent)
+	c.DrawText(x + 20, y + 34, label, CardTextDim(), 2)
 	CardFitText(var c, x + 20, y + 62, w - 40, value, 5, CardText())
-	c.DrawAsciiText(x + 20, y + 102, sub, 1, CardTextDim())
+	c.DrawText(x + 20, y + 102, sub, CardTextDim(), 1)
 }
 
-fun CardKpiPanels(var c: img.Canvas, metrics: Metrics) {
+fun CardKpiPanels(var c: draw2d.CanvasRgba, metrics: Metrics) {
 	let overall = CardOverallLabel(metrics)
 	let overallColor = CardOverallColor(metrics)
 	let y: I64 = 96
@@ -271,22 +298,22 @@ fun CardKpiPanels(var c: img.Canvas, metrics: Metrics) {
 	} else {
 		CardAmber()
 	}
-	c.DrawCircleAA(592.0, (y + 48) as F64, 12.0, CardGlow(targetDot, 50 as U8))
-	c.DrawCircleAA(592.0, (y + 48) as F64, 7.0, targetDot)
+	c.FillCircleAA(592.0, (y + 48) as F64, 12.0, CardGlow(targetDot, 50 as U8))
+	c.FillCircleAA(592.0, (y + 48) as F64, 7.0, targetDot)
 
 	CardKpi(var c, 648, y, CardLinBlue(), "AVG LATENCY", metrics.avgLatencyMs.ToString() + " MS", "MAX " + metrics.maxLatencyMs.ToString() + " MS")
-	c.DrawCircleAA(904.0, (y + 48) as F64, 12.0, CardGlow(CardLinCyan(), 55 as U8))
-	c.DrawCircleAA(904.0, (y + 48) as F64, 7.0, CardLinCyan())
+	c.FillCircleAA(904.0, (y + 48) as F64, 12.0, CardGlow(CardLinCyan(), 55 as U8))
+	c.FillCircleAA(904.0, (y + 48) as F64, 7.0, CardLinCyan())
 }
 
-fun CardDrawChart(var c: img.Canvas, metrics: Metrics, results: List[ProbeResult]) {
+fun CardDrawChart(var c: draw2d.CanvasRgba, metrics: Metrics, results: List[ProbeResult]) {
 	let px: I64 = 24
 	let py: I64 = 236
 	let pw: I64 = 444
 	let ph: I64 = 220
-	c.FillRoundedRect(px - 1, py - 1, pw + 2, ph + 2, 19, CardPanelBorder())
-	c.FillRoundedRect(px, py, pw, ph, 18, CardPanelDeep())
-	c.DrawAsciiText(px + 20, py + 16, "LATENCY TREND", 2, CardText())
+	c.FillRoundedRectAA((px - 1) as F64, (py - 1) as F64, (pw + 2) as F64, (ph + 2) as F64, 19.0, CardPanelBorder())
+	c.FillRoundedRectAA(px as F64, py as F64, pw as F64, ph as F64, 18.0, CardPanelDeep())
+	c.DrawText(px + 20, py + 16, "LATENCY TREND", CardText(), 2)
 	CardRightText(var c, px + pw - 20, py + 20, "MS", 1, CardTextDim())
 
 	let left: I64 = 52
@@ -295,12 +322,12 @@ fun CardDrawChart(var c: img.Canvas, metrics: Metrics, results: List[ProbeResult
 	let bottom: I64 = 428
 	var gy = top
 	for gy <= bottom {
-		c.DrawLine(left, gy, right, gy, CardGrid())
+		c.BlendRect(left, gy, right - left + 1, 1, CardGrid())
 		gy += (bottom - top) / 3
 	}
 	var gx = left
 	for gx <= right {
-		c.DrawLine(gx, top, gx, bottom, CardGrid())
+		c.BlendRect(gx, top, 1, bottom - top + 1, CardGrid())
 		gx += (right - left) / 4
 	}
 
@@ -309,7 +336,7 @@ fun CardDrawChart(var c: img.Canvas, metrics: Metrics, results: List[ProbeResult
 
 	let n = results.Len()
 	if n == 0 {
-		c.DrawLineAA(left as F64, (bottom - 32) as F64, right as F64, (bottom - 32) as F64, CardGlow(CardLinCyan(), 150 as U8))
+		c.DrawLineAA(left as F64, (bottom - 32) as F64, right as F64, (bottom - 32) as F64, 2.0, CardGlow(CardLinCyan(), 150 as U8))
 		CardCenteredText(var c, (left + right) / 2, (top + bottom) / 2, "NO TARGET DATA", 1, CardTextDim())
 		return
 	}
@@ -330,7 +357,7 @@ fun CardDrawChart(var c: img.Canvas, metrics: Metrics, results: List[ProbeResult
 		let x = if n == 1 { (left + right) / 2 } else { left + i * (right - left) / (n - 1) }
 		let y = bottom - (ratio * (bottom - top) as F64) as I64
 		if i > 0 {
-			c.DrawLineAA(prevX as F64, prevY as F64, x as F64, y as F64, CardGlow(CardLinCyan(), 230 as U8))
+			c.DrawLineAA(prevX as F64, prevY as F64, x as F64, y as F64, 2.0, CardGlow(CardLinCyan(), 230 as U8))
 		}
 		prevX = x
 		prevY = y
@@ -350,11 +377,11 @@ fun CardDrawChart(var c: img.Canvas, metrics: Metrics, results: List[ProbeResult
 		let x = if n == 1 { (left + right) / 2 } else { left + i * (right - left) / (n - 1) }
 		let y = bottom - (ratio * (bottom - top) as F64) as I64
 		let pointColor = if results[i].healthy { CardLinCyan() } else { CardRed() }
-		c.DrawCircleAA(x as F64, y as F64, 9.0, CardGlow(pointColor, 55 as U8))
-		c.DrawCircleAA(x as F64, y as F64, 4.5, pointColor)
+		c.FillCircleAA(x as F64, y as F64, 9.0, CardGlow(pointColor, 55 as U8))
+		c.FillCircleAA(x as F64, y as F64, 4.5, pointColor)
 		if n <= 6 {
 			let label = safeLat.ToString()
-			let lw = img.MeasureAsciiText(label, 1).0
+			let lw = draw2d.TextWidth(label, 1)
 			var labelX = x - lw / 2
 			if labelX < px + 8 {
 				labelX = px + 8
@@ -366,20 +393,20 @@ fun CardDrawChart(var c: img.Canvas, metrics: Metrics, results: List[ProbeResult
 			if labelY < py + 50 {
 				labelY = y + 10
 			}
-			c.DrawAsciiText(labelX, labelY, label, 1, CardText())
+			c.DrawText(labelX, labelY, label, CardText(), 1)
 		}
 		i += 1
 	}
 }
 
-fun CardDrawEndpoints(var c: img.Canvas, metrics: Metrics, results: List[ProbeResult]) {
+fun CardDrawEndpoints(var c: draw2d.CanvasRgba, metrics: Metrics, results: List[ProbeResult]) {
 	let px: I64 = 492
 	let py: I64 = 236
 	let pw: I64 = 444
 	let ph: I64 = 220
-	c.FillRoundedRect(px - 1, py - 1, pw + 2, ph + 2, 19, CardPanelBorder())
-	c.FillRoundedRect(px, py, pw, ph, 18, CardPanelDeep())
-	c.DrawAsciiText(px + 20, py + 16, "ENDPOINT STATUS", 2, CardText())
+	c.FillRoundedRectAA((px - 1) as F64, (py - 1) as F64, (pw + 2) as F64, (ph + 2) as F64, 19.0, CardPanelBorder())
+	c.FillRoundedRectAA(px as F64, py as F64, pw as F64, ph as F64, 18.0, CardPanelDeep())
+	c.DrawText(px + 20, py + 16, "ENDPOINT STATUS", CardText(), 2)
 	CardRightText(var c, px + pw - 20, py + 20, "STATE", 1, CardTextDim())
 
 	let shown = if results.Len() > 6 { 6 } else { results.Len() }
@@ -395,12 +422,12 @@ fun CardDrawEndpoints(var c: img.Canvas, metrics: Metrics, results: List[ProbeRe
 	for i < shown {
 		let r = results[i]
 		let rowY = py + 46 + i * 26
-		c.FillRoundedRect(rowX, rowY, rowW, 23, 10, CardRowFill())
+		c.FillRoundedRectAA(rowX as F64, rowY as F64, rowW as F64, 23.0, 10.0, CardRowFill())
 		let statusColor = if r.healthy { CardGreen() } else { CardRed() }
-		c.DrawCircleAA((rowX + 16) as F64, (rowY + 11) as F64, 7.0, CardGlow(statusColor, 55 as U8))
-		c.DrawCircleAA((rowX + 16) as F64, (rowY + 11) as F64, 4.0, statusColor)
+		c.FillCircleAA((rowX + 16) as F64, (rowY + 11) as F64, 7.0, CardGlow(statusColor, 55 as U8))
+		c.FillCircleAA((rowX + 16) as F64, (rowY + 11) as F64, 4.0, statusColor)
 		let label = CardEndpointLabel(r, i)
-		c.DrawAsciiText(rowX + 30, rowY + 5, label, 2, CardText())
+		c.DrawText(rowX + 30, rowY + 5, label, CardText(), 2)
 		let lat = if r.latencyMs < 0 { 0 } else { r.latencyMs }
 		let latText = lat.ToString() + " MS"
 		CardRightText(var c, px + pw - 100, rowY + 5, latText, 2, CardTextDim())
@@ -409,7 +436,7 @@ fun CardDrawEndpoints(var c: img.Canvas, metrics: Metrics, results: List[ProbeRe
 		// Thin latency track under the row label for quick visual comparison.
 		let trackX = rowX + 30
 		let trackW: I64 = 190
-		c.FillRoundedRect(trackX, rowY + 20, trackW, 2, 1, CardTrack())
+		c.FillRoundedRectAA(trackX as F64, (rowY + 20) as F64, trackW as F64, 2.0, 1.0, CardTrack())
 		var ratio = lat as F64 / maxF
 		if ratio < 0.08 {
 			ratio = 0.08
@@ -425,26 +452,48 @@ fun CardDrawEndpoints(var c: img.Canvas, metrics: Metrics, results: List[ProbeRe
 		} else {
 			barW
 		}
-		c.FillRoundedRect(trackX, rowY + 20, safeW, 2, 1, if r.healthy { CardLinCyan() } else { statusColor })
+		c.FillRoundedRectAA(trackX as F64, (rowY + 20) as F64, safeW as F64, 2.0, 1.0, if r.healthy { CardLinCyan() } else { statusColor })
 		i += 1
 	}
 }
 
-/// Renders the status card into an immutable RGBA `Image` via `Canvas.IntoImage`.
-pub fun RenderCardImage(metrics: Metrics, results: List[ProbeResult]) -> img.Image ! err.GroveError {
-	var c = try img.Canvas.NewWith(CARD_WIDTH, CARD_HEIGHT, CardBgTop(), limits.Limits.Default())
-	c.FillLinearGradient(0, 0, CARD_WIDTH, CARD_HEIGHT, CardBgTop(), CardBgBottom(), false)
+fun CardCanvasToImage(c: draw2d.CanvasRgba) -> image.Image ! err.GroveError {
+	let src = c.Pixels()
+	let count = src.Len()
+	let bytes: List[U8] = List[U8].WithCapacity(count * 4)
+	var i: I64 = 0
+	for i < count {
+		let px = src[i]
+		bytes.Push(draw2d.RgbaToR(px))
+		bytes.Push(draw2d.RgbaToG(px))
+		bytes.Push(draw2d.RgbaToB(px))
+		bytes.Push(draw2d.RgbaToA(px))
+		i += 1
+	}
+	match image.Image.FromPixels(c.Width(), c.Height(), bytes) {
+		.Ok(im) => .Ok(im)
+		.Err(e) => .Err(err.GroveError.New(.Internal, "card.image", e))
+	}
+}
+
+/// Renders the status card into an RGBA8 `image.Image`.
+pub fun RenderCardImage(metrics: Metrics, results: List[ProbeResult]) -> image.Image ! err.GroveError {
+	var c = draw2d.CanvasRgba.NewFilled(CARD_WIDTH, CARD_HEIGHT, CardBgTop())
+	CardFillLinearGradient(var c, 0, 0, CARD_WIDTH, CARD_HEIGHT, CardBgTop(), CardBgBottom(), false)
 	CardDrawTopBar(var c, metrics)
 	CardKpiPanels(var c, metrics)
 	CardDrawChart(var c, metrics, results)
 	CardDrawEndpoints(var c, metrics, results)
-	c.IntoImage()
+	CardCanvasToImage(c)
 }
 
 /// Renders the 960x480 status card and encodes it as PNG bytes.
 pub fun RenderStatusCard(metrics: Metrics, results: List[ProbeResult]) -> List[U8] ! err.GroveError {
-	let image = try RenderCardImage(metrics, results)
-	image.Encode(.Png)
+	let im = try RenderCardImage(metrics, results)
+	match image.EncodePng(im) {
+		.Ok(bytes) => .Ok(bytes)
+		.Err(e) => .Err(err.GroveError.New(.Internal, "card.encode_png", e))
+	}
 }
 
 /// Convenience wrapper for the default sample metrics shown by `card`.

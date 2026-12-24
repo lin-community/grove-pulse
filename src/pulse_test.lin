@@ -10,9 +10,9 @@ import grove.crypto
 import grove.datetime
 import grove.err
 import grove.html
-import grove.img
 import grove.limits
 import grove.testing as gt
+import image
 import std.encoding
 import std.io
 import std.os
@@ -188,9 +188,9 @@ fun TestAssertCard(t: ^stdtest.Test, metrics: Metrics, results: List[ProbeResult
 	if let .Some(png) = gt.Ok(t, pngRes, label + " render card") {
 		gt.Eq(t, png.Len() > 0, true, label + " png non-empty")
 		gt.Eq(t, png[0], 0x89 as U8, label + " png magic")
-		if let .Some(im) = gt.Ok(t, img.DecodeWith(png, limits.Limits.Default()), label + " decode png") {
-			gt.Eq(t, im.Width(), 960, label + " width")
-			gt.Eq(t, im.Height(), 480, label + " height")
+		if let .Some(im) = gt.Ok(t, image.DecodePng(png), label + " decode png") {
+			gt.Eq(t, im.width, 960, label + " width")
+			gt.Eq(t, im.height, 480, label + " height")
 			if let .Some(px0) = im.GetPixel(0, 0) {
 				gt.Eq(t, px0.r, 41 as U8, label + " top bar left #29A8FF r")
 				gt.Eq(t, px0.g, 168 as U8, label + " top bar left #29A8FF g")
@@ -236,9 +236,9 @@ fun TestDemoEndToEndAll12GroveModules(t: ^stdtest.Test) {
 			return
 		}
 	}
-	if let .Some(im) = gt.Ok(t, img.DecodeWith(cardBytes, limits.Limits.Default()), "decode status card") {
-		gt.Eq(t, im.Width(), 960, "status card width")
-		gt.Eq(t, im.Height(), 480, "status card height")
+	if let .Some(im) = gt.Ok(t, image.DecodePng(cardBytes), "decode status card") {
+		gt.Eq(t, im.width, 960, "status card width")
+		gt.Eq(t, im.height, 480, "status card height")
 	}
 
 	let reportHtml = match ws.ReadText("report.html") {
@@ -703,7 +703,7 @@ fun TestCardRender960x480ZeroCopyCanvas(t: ^stdtest.Test) {
 	gt.Eq(t, m1.avgLatencyMs, 13, "normal avg latency")
 	TestAssertCard(t, m1, normal, "normal targets")
 	if let .Some(png) = gt.Ok(t, RenderStatusCard(m1, normal), "render normal card for palette check") {
-		if let .Some(im) = gt.Ok(t, img.DecodeWith(png, limits.Limits.Default()), "decode normal card for palette check") {
+		if let .Some(im) = gt.Ok(t, image.DecodePng(png), "decode normal card for palette check") {
 			if let .Some(badgePx) = im.GetPixel(220, 138) {
 				gt.Eq(t, badgePx.r, 245 as U8, "WARN badge amber r")
 				gt.Eq(t, badgePx.g, 158 as U8, "WARN badge amber g")

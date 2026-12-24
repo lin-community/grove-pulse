@@ -2,15 +2,15 @@
 
 **grove-pulse** is a pure-Lin site health prober, 960×480 PNG status-card renderer,
 offline HTML dashboard generator, and Ed25519-signed archive bundler. It is the
-flagship dogfood showcase that exercises **all 12 core `grove` modules** through the
-**`grove >= 0.3.3`** on **`Lin 0.20.2`** in real production roles — no demo
-stubs, no single-file monolith, and no external network required to run the built-in
-loopback demo.
+flagship dogfood showcase that exercises **all 11 core `grove` modules** plus
+**`draw2d >= 0.2.0`** and **`image >= 0.2.2`** through **`grove >= 0.5.1`** on
+**`Lin 0.21.0`** in real production roles — no demo stubs, no single-file monolith,
+and no external network required to run the built-in loopback demo.
 
 - Pure Lin: zero `std.ffi`, `@Extern`, `@Link`, `curl`, `stty`, atomic spinlocks, or String range slicing in non-test source.
-- Built and verified with the official isolated Lin `0.20.2` toolchain (`lin >=0.20.2`),
-  against the pure-registry `lin-community/grove` dependency (`grove >= 0.3.3`; `lin.lock`
-  committed with 19 pure-registry dependencies including `grove`, `font`, and `router`).
+- Built and verified with the official isolated Lin `0.21.0` toolchain (`lin >=0.21.0`),
+  against the pure-registry `lin-community/grove` (`>= 0.5.1`), `lin-community/draw2d` (`>= 0.2.0`),
+  and `lin-community/image` (`>= 0.2.2`) dependencies (`lin.lock` committed with 19 pure-registry dependencies).
 - Official Lin blue-cyan visual identity (`#29A8FF → #007ACC` / `#005A9E`) on the status
   card and HTML report, including the official "L" mark and favicon.
 - One command prints a rounded terminal dashboard and writes `status-card.png`,
@@ -20,7 +20,7 @@ loopback demo.
 
 ```bash
 # From showcase/grove-pulse; adjust LIN_HOME to your Lin toolchain root.
-export LIN_HOME="$(cd ../.. && pwd)/lin/.lin/toolchains/0.20.2"
+export LIN_HOME="$(cd ../.. && pwd)/lin/.lin/toolchains/0.21.0"
 LIN="$LIN_HOME/bin/lin"
 
 $LIN fetch .
@@ -51,7 +51,7 @@ pulse.toml + PULSE_* env
         │       ▼
         │   ProbeResult[] ──► Metrics
         │
-        ├── grove.img.Canvas ──► 960×480 status-card.png (palette + DrawAsciiText + official logo, zero-copy IntoImage)
+        ├── draw2d.CanvasRgba + image.EncodePng ──► 960×480 status-card.png (palette + 5×7 DrawText + official logo)
         ├── grove.tmpl        ──► report.html (CompileWith + Value.FromMap/FromStrMap/FromList + inline SVG + auto-escape)
         ├── grove.archive     ──► tar.gz / zip (ParseFormat / ArchiveFormat.Name / PackBytes / UnpackBytes / ListEntries)
         ├── grove.crypto      ──► manifest SHA-256 + Ed25519 SignHex/VerifyHex/PublicKeyHex + AEAD seal (ConstantTimeEqual)
@@ -70,7 +70,7 @@ pulse.toml + PULSE_* env
 | `grove.http` | Real loopback HTTP probing and one-liner preflight | `Client.New(ClientOptions)`, `Request`, `TimeoutMs`, `Send`, `GetText`, `GetJson` |
 | `grove.html` | SEO audit with RCDATA title/textarea: title, meta description, h1, links | `ParseWith`, `Document.Title`, `SelectOne("meta[name=description]")`, `Select("h1")`, `Select("a[href]")` |
 | `grove.datetime` | RFC 3339 timestamps, fixed timezone offsets, relative humanize, duration span | `NowUtc`, `Offset.Parse`, `WithOffset`, `FormatRfc3339`, `Format`, `Humanize`, `Span.Between` |
-| `grove.img` | 960×480 branded status card drawn entirely in place on Canvas | `Canvas.NewWith`, `FillLinearGradient`, `FillRoundedRect`, `DrawLineAA`, `DrawCircleAA`, `DrawAsciiText`, `MeasureAsciiText`, `IntoImage`, `Encode(.Png)`, `DecodeWith` |
+| `draw2d` + `image` | 960×480 branded status card rendered on `draw2d.CanvasRgba` and PNG-encoded/decoded via `image` | `CanvasRgba.NewFilled`, `FillRoundedRectAA`, `BlendRect`, `DrawLineAA`, `FillCircleAA`, `DrawText`, `TextWidth`, `Pixels`, `Image.FromPixels`, `EncodePng`, `DecodePng` |
 | `grove.tmpl` | Responsive offline dark HTML report with inline SVG badge/favicon and auto-escaping | `Template.CompileWith`, `Value.FromMap`, `Value.FromStrMap`, `Value.FromList`, `Context.New().WithStr/WithInt/WithFloat/WithBool/WithValue`, `Render` |
 | `grove.crypto` | SHA-256 manifest, Ed25519 signing/verify, AEAD seal round-trip | `Sha256Hex`, `Sha256Text`, `GenerateSigningKey`, `SignHex`, `VerifyHex`, `PublicKeyHex`, `HexEncode`, `HexDecode`, `GenerateKey`, `EncryptText`, `DecryptText`, `ConstantTimeEqual` |
 | `grove.archive` | Safe `.tar.gz`/`.zip` packing, unpacking, entry listing, format parsing | `ParseFormat`, `ArchiveFormat.Name`, `PackBytes`, `UnpackBytes`, `ListEntries`, `ExtractOptions.Default`, `DetectFormat`, `ArchiveEntry` |
@@ -206,14 +206,14 @@ Coverage groups in `src/pulse_test.lin`:
 ## Known Notes & Friction
 
 - All 7 cross-module friction items from the original build are resolved against the
-  `grove >= 0.3.3` APIs (`cli.RunArgsWithOut`/`Matches.Provided`, `config.*Strict`,
-  `img.DrawAsciiText`/TrueType, `html` RCDATA, `crypto` hex helpers,
+  `grove >= 0.5.1` APIs (`cli.RunArgsWithOut`/`Matches.Provided`, `config.*Strict`,
+  `draw2d` 5×7 bitmap text + `image` PNG codec, `html` RCDATA, `crypto` hex helpers,
   `archive.ParseFormat`/`Name`, `testing.LoopbackServer`, `tmpl.Value.FromMap/FromStrMap/FromList`);
   see [`FRICTION_LOG.md`](FRICTION_LOG.md) for the 7/7 resolution ledger and remaining
   grove-level suggestions.
 - `ISSUE-045` (aliased `stdtest.Test` discovery) was fixed in Lin `0.20.0`; the showcase
   now imports only `import std.testing as stdtest` and all 10 tests are discovered and pass
   (both normal and `--race`) with no duplicate-import workaround.
-- `lin.lock` is committed with 19 pure-registry packages (including `lin-community/grove >= 0.3.3`,
-  `font`, and `router`; zero local `path` dependencies).
+- `lin.lock` is committed with 19 pure-registry packages (including `lin-community/grove >= 0.5.1`,
+  `lin-community/draw2d >= 0.2.0`, and `lin-community/image >= 0.2.2`; zero local `path` dependencies).
 - License: Apache-2.0 (see `LICENSE`).
