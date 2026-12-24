@@ -3,13 +3,13 @@
 **grove-pulse** is a pure-Lin site health prober, 960×480 PNG status-card renderer,
 offline HTML dashboard generator, and Ed25519-signed archive bundler. It is the
 flagship dogfood showcase that exercises **all 11 core `grove` modules** plus
-**`draw2d >= 0.2.0`** and **`image >= 0.2.2`** through **`grove >= 0.5.1`** on
+**`draw2d >= 0.2.0`** and **`image >= 0.2.2`** through **`grove >= 0.5.2`** on
 **`Lin 0.21.0`** in real production roles — no demo stubs, no single-file monolith,
 and no external network required to run the built-in loopback demo.
 
 - Pure Lin: zero `std.ffi`, `@Extern`, `@Link`, `curl`, `stty`, atomic spinlocks, or String range slicing in non-test source.
 - Built and verified with the official isolated Lin `0.21.0` toolchain (`lin >=0.21.0`),
-  against the pure-registry `lin-community/grove` (`>= 0.5.1`), `lin-community/draw2d` (`>= 0.2.0`),
+  against the pure-registry `lin-community/grove` (`>= 0.5.2`), `lin-community/draw2d` (`>= 0.2.0`),
   and `lin-community/image` (`>= 0.2.2`) dependencies (`lin.lock` committed with 19 pure-registry dependencies).
 - Official Lin blue-cyan visual identity (`#29A8FF → #007ACC` / `#005A9E`) on the status
   card and HTML report, including the official "L" mark and favicon.
@@ -206,7 +206,7 @@ Coverage groups in `src/pulse_test.lin`:
 ## Known Notes & Friction
 
 - All 7 cross-module friction items from the original build are resolved against the
-  `grove >= 0.5.1` APIs (`cli.RunArgsWithOut`/`Matches.Provided`, `config.*Strict`,
+  `grove >= 0.5.2` APIs (`cli.RunArgsWithOut`/`Matches.Provided`, `config.*Strict`,
   `draw2d` 5×7 bitmap text + `image` PNG codec, `html` RCDATA, `crypto` hex helpers,
   `archive.ParseFormat`/`Name`, `testing.LoopbackServer`, `tmpl.Value.FromMap/FromStrMap/FromList`);
   see [`FRICTION_LOG.md`](FRICTION_LOG.md) for the 7/7 resolution ledger and remaining
@@ -214,6 +214,6 @@ Coverage groups in `src/pulse_test.lin`:
 - `ISSUE-045` (aliased `stdtest.Test` discovery) was fixed in Lin `0.20.0`; the showcase
   now imports only `import std.testing as stdtest` and all 10 tests are discovered and pass
   (both normal and `--race`) with no duplicate-import workaround.
-- `lin.lock` is committed with 19 pure-registry packages (including `lin-community/grove >= 0.5.1`,
+- `lin.lock` is committed with 19 pure-registry packages (including `lin-community/grove >= 0.5.2`,
   `lin-community/draw2d >= 0.2.0`, and `lin-community/image >= 0.2.2`; zero local `path` dependencies).
 - License: Apache-2.0 (see `LICENSE`).

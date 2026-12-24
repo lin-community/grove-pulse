@@ -2,14 +2,14 @@
 
 **grove-pulse** 是一个纯 Lin 编写的站点健康巡检、960×480 PNG 状态卡渲染、离线 HTML
 仪表盘报告生成与 Ed25519 签名归档打包工具。它作为旗舰 Dogfood 示例，在 **`Lin 0.21.0`**
-上通过 **`grove >= 0.5.1`**、**`draw2d >= 0.2.0`** 与 **`image >= 0.2.2`** 让全部
+上通过 **`grove >= 0.5.2`**、**`draw2d >= 0.2.0`** 与 **`image >= 0.2.2`** 让全部
 **11 个核心 `grove` 模块** 与独立绘图/图像库都承担真实生产职责——不是拼凑示例、不是单文件
 巨石，而且内置同进程回环模拟站点，演示无需任何外网即可跑通。
 
 - 100% 纯 Lin：非测试源码零 `std.ffi`、`@Extern`、`@Link`、`curl`、`stty`、原子自旋锁与
   String 范围切片。
 - 使用官方隔离 Lin `0.21.0` 工具链验证（`lin >=0.21.0`），使用纯 registry 依赖
-  `lin-community/grove >= 0.5.1`、`lin-community/draw2d >= 0.2.0` 与
+  `lin-community/grove >= 0.5.2`、`lin-community/draw2d >= 0.2.0` 与
   `lin-community/image >= 0.2.2`（`lin.lock` 已提交，含 19 个 registry 依赖，零本地 `path` 依赖）。
 - 状态卡与 HTML 报告采用 Lin 官方蓝青视觉语言（`#29A8FF → #007ACC` / `#005A9E`），并
   包含官方 "L" 标识与 favicon。
@@ -198,10 +198,10 @@ $LIN test --no-cache --race .
 
 ## 已知说明与真实摩擦
 
-- 初始构建遇到的 7 条跨模块摩擦已全部通过 `grove >= 0.5.1` API 消除（`cli.RunArgsWithOut`/`Matches.Provided`、`config.*Strict`、`draw2d` 5×7 点阵字 + `image` PNG 编解码、`html` RCDATA、`crypto` hex 助手、`archive.ParseFormat`/`Name`、`testing.LoopbackServer`、`tmpl.Value.FromMap/FromStrMap/FromList`）；详见 [`FRICTION_LOG.md`](FRICTION_LOG.md) 的 7/7 清零记录与剩余建议。
+- 初始构建遇到的 7 条跨模块摩擦已全部通过 `grove >= 0.5.2` API 消除（`cli.RunArgsWithOut`/`Matches.Provided`、`config.*Strict`、`draw2d` 5×7 点阵字 + `image` PNG 编解码、`html` RCDATA、`crypto` hex 助手、`archive.ParseFormat`/`Name`、`testing.LoopbackServer`、`tmpl.Value.FromMap/FromStrMap/FromList`）；详见 [`FRICTION_LOG.md`](FRICTION_LOG.md) 的 7/7 清零记录与剩余建议。
 - `ISSUE-045`（别名 `stdtest.Test` 测试发现 0 个）已由 Lin `0.20.0` 修复；本仓现仅保留
   `import std.testing as stdtest`，全部 10 组测试均正常发现并通过（常规与 `--race`），已无
   双导入 workaround。
-- `lin.lock` 已提交并锁定 19 个纯 registry 包（含 `lin-community/grove >= 0.5.1`、`draw2d >= 0.2.0`、
+- `lin.lock` 已提交并锁定 19 个纯 registry 包（含 `lin-community/grove >= 0.5.2`、`draw2d >= 0.2.0`、
   `image >= 0.2.2`，零本地 `path` 依赖）。
 - 许可证：Apache-2.0（见 `LICENSE`）。

@@ -40,10 +40,10 @@ registry = "https://linlang-dev.github.io/packages"
 [[package]]
 name = "grove"
 git = "https://github.com/lin-community/grove.git"
-requested = "version:>=0.5.1"
-rev = "bc430642ee2e21ce8ab2798a79640bbb1e2e4e03"
+requested = "version:>=0.5.2"
+rev = "c8fe5d6bbef0eddfd17e1caca70610d8279309e6"
 pkg = "lin-community/grove"
-version = "0.5.1"
+version = "0.5.2"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
